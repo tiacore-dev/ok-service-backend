@@ -28,6 +28,16 @@ shift_report_bulk_create_model = generate_swagger_model(
 shift_report_bulk_create_model["user_ids"] = fields.List(
     fields.String(), required=True, min_items=1
 )
+for _model in (shift_report_create_model, shift_report_bulk_create_model):
+    _model["places"] = fields.List(
+        fields.String(format="uuid"),
+        required=False,
+        description=(
+            "Place UUIDs linked to the project and not deleted; the same set is "
+            "assigned to every created shift. Duplicates are ignored, "
+            "omitted or [] means no places."
+        ),
+    )
 shift_report_bulk_msg_model = Model(
     "ShiftReportBulkMessage",
     {

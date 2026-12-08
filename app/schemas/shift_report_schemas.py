@@ -81,6 +81,9 @@ class ShiftReportCreateSchema(Schema):
 
     details = fields.List(fields.Nested(ShiftReportDetailSchema), required=False)
 
+    # Omitted and [] both mean no places; null is rejected like other lists.
+    places = fields.List(fields.UUID(), required=False)
+
     @validates("date")
     def validate_date(self, value):
         """Проверяем, что дата — корректный Unix timestamp"""

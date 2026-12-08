@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from uuid import UUID
+
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from app.adapters._typing import normalize_result
 from app.adapters.report_comments.cleanup import (
@@ -16,10 +20,16 @@ from app.database.managers.shift_reports_managers import (
     ShiftReportsDetailsManager,
     ShiftReportsManager,
 )
-from app.domain.shift_reports import ShiftReport, ShiftReportDetail
+from app.database.models import ShiftReportCreateRequests, ShiftReports
+from app.domain.shift_reports import (
+    ShiftReport,
+    ShiftReportConflictError,
+    ShiftReportDetail,
+)
 from app.use_cases.shift_reports.dto import (
     CreateShiftReportCommand,
     CreateShiftReportDetailPayload,
+    ShiftReportIdempotency,
     UpdateShiftReportCommand,
     UpdateShiftReportDetailCommand,
 )
@@ -30,6 +40,8 @@ from .mappers import (
     shift_report_dict_to_entity,
 )
 from .work_availability import SQLAlchemyShiftWorkAvailabilityReader
+
+logger = logging.getLogger("ok_service")
 
 
 @dataclass(slots=True)
@@ -96,6 +108,7 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
                 }
                 for item in (command.details or [])
             ],
+            "places": list(command.places),
         }
         created = self.reports_manager.add_shift_report_with_details(
             payload, created_by=command.created_by or command.user
@@ -108,15 +121,119 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
         return entity
 
     def create_shift_reports(
-        self, commands: list[CreateShiftReportCommand]
-    ) -> list[ShiftReport]:
+        self,
+        commands: list[CreateShiftReportCommand],
+        idempotency: ShiftReportIdempotency | None = None,
+    ) -> list[UUID]:
         with self.reports_manager.session_scope() as session:
-            repository = SQLAlchemyShiftReportRepository(
-                reports_manager=ShiftReportsManager(session=session)
+            ids = (
+                self._claim_idempotency_key(session, idempotency)
+                if idempotency is not None
+                else None
             )
-            reports = [repository.create_shift_report(command) for command in commands]
-        self._recalculate(*(report.project for report in reports))
-        return reports
+            if ids is None:
+                repository = SQLAlchemyShiftReportRepository(
+                    reports_manager=ShiftReportsManager(session=session)
+                )
+                ids = [
+                    repository.create_shift_report(command).shift_report_id
+                    for command in commands
+                ]
+                if idempotency is not None:
+                    session.execute(
+                        update(ShiftReportCreateRequests)
+                        .where(
+                            ShiftReportCreateRequests.idempotency_key
+                            == idempotency.key
+                        )
+                        .values(shift_report_ids=ids)
+                    )
+        # Also on replay: a recalculation that failed after the first commit is
+        # recovered by the retry. It rebuilds from the database, so it is safe.
+        self._refresh_statistics(project_ids=[command.project for command in commands])
+        return ids
+
+    def find_created_shift_reports(
+        self, idempotency: ShiftReportIdempotency
+    ) -> list[UUID] | None:
+        with self.reports_manager.session_scope() as session:
+            ids = self._stored_result(session, idempotency)
+        if ids:
+            self._refresh_statistics(shift_report_ids=ids)
+        return ids
+
+    def _refresh_statistics(
+        self,
+        project_ids: Collection[UUID | None] = (),
+        shift_report_ids: Collection[UUID] = (),
+    ) -> None:
+        """Refresh derived project statistics after a committed create.
+
+        Never raises: the shifts are already saved, so a cache failure must not
+        turn the operation into an error. A replay of the same Idempotency-Key
+        or the `rebuild-project-*-statistics` CLI commands repair the cache.
+        """
+        try:
+            if shift_report_ids:
+                with self.reports_manager.session_scope() as session:
+                    project_ids = session.scalars(
+                        select(ShiftReports.project)
+                        .where(ShiftReports.shift_report_id.in_(shift_report_ids))
+                        .distinct()
+                    ).all()
+            self._recalculate(*project_ids)
+        except Exception:
+            logger.exception(
+                "Statistics refresh failed after shift creation commit: "
+                "project_ids=%s shift_report_ids=%s",
+                sorted({str(item) for item in project_ids if item is not None}),
+                [str(item) for item in shift_report_ids],
+                extra={"login": "statistics"},
+            )
+
+    @staticmethod
+    def _stored_result(
+        session, idempotency: ShiftReportIdempotency
+    ) -> list[UUID] | None:
+        """Ids stored for the key, `None` if unused; another request is a conflict."""
+        stored = session.execute(
+            select(ShiftReportCreateRequests).where(
+                ShiftReportCreateRequests.idempotency_key == idempotency.key
+            )
+        ).scalar_one_or_none()
+        if stored is None:
+            return None
+        if stored.request_hash != idempotency.request_hash:
+            raise ShiftReportConflictError(
+                "Idempotency-Key was already used with a different request"
+            )
+        return list(stored.shift_report_ids)
+
+    @classmethod
+    def _claim_idempotency_key(
+        cls, session, idempotency: ShiftReportIdempotency
+    ) -> list[UUID] | None:
+        """Claim the key in this transaction, or return the ids stored for it.
+
+        A concurrent insert of the same key waits on the primary key until the
+        owner commits (then it replays) or rolls back (then it takes the key).
+        """
+        claimed = session.execute(
+            insert(ShiftReportCreateRequests)
+            .values(
+                idempotency_key=idempotency.key,
+                request_hash=idempotency.request_hash,
+                shift_report_ids=[],
+            )
+            .on_conflict_do_nothing(index_elements=["idempotency_key"])
+            .returning(ShiftReportCreateRequests.idempotency_key)
+        ).scalar_one_or_none()
+        if claimed is not None:
+            return None
+        stored = cls._stored_result(session, idempotency)
+        if stored is None:
+            raise RuntimeError("Idempotency key conflict row was not found")
+        return stored
 
     def get_shift_report(self, shift_report_id: UUID) -> ShiftReport | None:
         record = normalize_result(self.reports_manager.get_by_id(shift_report_id))

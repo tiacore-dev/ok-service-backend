@@ -97,6 +97,7 @@ from app.use_cases.shift_reports import (
     UpdateShiftReportUseCase,
 )
 from app.use_cases.shift_reports.create_shift_reports import CreateShiftReportsUseCase
+from app.use_cases.shift_reports.dto import IdempotencyKey
 from app.web._typing import (
     get_optional_bool,
     get_optional_float,
@@ -187,6 +188,7 @@ class ShiftReportCreatePayload(TypedDict):
     extreme_conditions: NotRequired[bool]
     short_shift: NotRequired[bool]
     comment: NotRequired[str | None]
+    places: NotRequired[list[UUID]]
 
 
 class ShiftReportEditPayload(TypedDict, total=False):
@@ -307,6 +309,19 @@ def _build_list_query(data: dict[str, Any]) -> ShiftReportListQuery:
     )
 
 
+IDEMPOTENCY_KEY_DOC = {
+    "Idempotency-Key": {
+        "in": "header",
+        "type": "string",
+        "required": False,
+        "description": (
+            "Optional, 1-128 of A-Z a-z 0-9 . _ : -. Reuse the same key when "
+            "retrying one operation: the original ids are returned and nothing "
+            "is created again. A different request with the same key gets 409."
+        ),
+    }
+}
+
 WORK_UNAVAILABLE_RESPONSE_DOC = (
     "Work is unavailable for the shift performer category (price -1)"
 )
@@ -375,13 +390,28 @@ def _create_command(data: dict[str, Any]) -> CreateShiftReportCommand:
         ]
         if details
         else None,
+        places=tuple(data.get("places") or ()),
     )
+
+
+def _idempotency_key(current_user: dict[str, Any]) -> IdempotencyKey | None:
+    value = request.headers.get("Idempotency-Key")
+    if value is None:
+        return None
+    # API keys act as a shared admin user, so they are scoped by key id.
+    principal = (
+        f"api_key:{g.api_key_id}"
+        if getattr(g, "auth_via_api_key", False)
+        else f"user:{current_user.get('user_id')}"
+    )
+    return IdempotencyKey(principal=principal, value=value)
 
 
 @shift_report_ns.route("/add")
 class ShiftReportAdd(Resource):
     @api_key_or_jwt_required
     @shift_report_ns.expect(shift_report_create_model, validate=False)
+    @shift_report_ns.doc(params=IDEMPOTENCY_KEY_DOC)
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
     )
@@ -397,12 +427,12 @@ class ShiftReportAdd(Resource):
             )
             data = cast(ShiftReportCreatePayload, schema.load(raw_payload))
             command = _create_command(dict(data))
-            report = CreateShiftReportUseCase(repository=_repository()).execute(
-                command, _actor(current_user)
+            shift_report_id = CreateShiftReportUseCase(repository=_repository()).execute(
+                command, _actor(current_user), _idempotency_key(current_user)
             )
             return {
                 "msg": "New shift report added successfully",
-                "shift_report_id": str(report.shift_report_id),
+                "shift_report_id": str(shift_report_id),
             }, 200
         except Exception as error:
             logger.error(
@@ -415,6 +445,7 @@ class ShiftReportAdd(Resource):
 class ShiftReportBulkAdd(Resource):
     @api_key_or_jwt_required
     @shift_report_ns.expect(shift_report_bulk_create_model, validate=False)
+    @shift_report_ns.doc(params=IDEMPOTENCY_KEY_DOC)
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
     )
@@ -432,12 +463,12 @@ class ShiftReportBulkAdd(Resource):
                 _create_command({**data, "user": user_id})
                 for user_id in data["user_ids"]
             ]
-            reports = CreateShiftReportsUseCase(repository=_repository()).execute(
-                commands, _actor(current_user)
+            shift_report_ids = CreateShiftReportsUseCase(repository=_repository()).execute(
+                commands, _actor(current_user), _idempotency_key(current_user)
             )
             return {
                 "msg": "New shift reports added successfully",
-                "shift_report_ids": [str(report.shift_report_id) for report in reports],
+                "shift_report_ids": [str(item) for item in shift_report_ids],
             }, 200
         except Exception as error:
             logger.error(

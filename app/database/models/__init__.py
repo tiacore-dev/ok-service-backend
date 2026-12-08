@@ -41,6 +41,9 @@ from .shift_standards import ShiftStandards as ShiftStandards
 from .notifications import Notifications as Notifications
 from .notifications import NotificationRecipients as NotificationRecipients
 from .shift_place_relations import ShiftPlaceRelations as ShiftPlaceRelations
+from .shift_report_create_requests import (
+    ShiftReportCreateRequests as ShiftReportCreateRequests,
+)
 from .subscriptions import Subscriptions as Subscriptions
 from .system_settings import SystemSettings as SystemSettings
 from .user import Users as Users

@@ -11,6 +11,8 @@ from app.database.managers.abstract_manager import BaseDBManager
 from app.database.managers.project_material_matching import find_project_material_id, validate_shift_material_record
 from app.database.models import (
     Leaves,
+    Places,
+    ProjectPlaceRelations,
     Projects,
     ShiftReportDetails,
     ShiftReportMaterials,
@@ -264,6 +266,39 @@ class ShiftReportsManager(ShiftManager):
                 float(object_record.ltd),
             )
 
+    def _lock_available_places(self, session, project_id, place_ids):
+        """Return unique places linked to the project and not deleted.
+
+        FOR SHARE keeps the place and its project link from being soft-deleted
+        or unlinked until this transaction ends.
+        """
+        place_ids = list(dict.fromkeys(self._convert_to_uuid(item) for item in place_ids))
+        if not place_ids:
+            return []
+        available = {
+            row.place_id
+            for row in session.query(Places.place_id)
+            .join(
+                ProjectPlaceRelations,
+                ProjectPlaceRelations.place_id == Places.place_id,
+            )
+            .filter(
+                ProjectPlaceRelations.project_id == project_id,
+                Places.place_id.in_(place_ids),
+                Places.deleted.is_(False),
+            )
+            # Same place_id order as the unlink lock: no deadlock between them.
+            .order_by(Places.place_id)
+            .with_for_update(read=True)
+        }
+        unavailable = [str(item) for item in place_ids if item not in available]
+        if unavailable:
+            raise ShiftReportConflictError(
+                "Places are not available for the shift project: "
+                + ", ".join(unavailable)
+            )
+        return place_ids
+
     def add_shift_report_with_details(self, data, created_by):
         """Добавляет shift_report и shift_report_details в одной транзакции"""
 
@@ -309,10 +344,25 @@ class ShiftReportsManager(ShiftManager):
                     raise ShiftReportConflictError(
                         "Shift report can be created only for a project in progress"
                     )
+                # FOR SHARE: a concurrent soft delete waits for this commit, or
+                # commits first and is seen here.
+                employee_deleted = (
+                    session.query(Users.deleted)
+                    .filter(Users.user_id == shift_report_data["user"])
+                    .with_for_update(read=True)
+                    .scalar()
+                )
+                if employee_deleted is not False:
+                    raise ShiftReportConflictError(
+                        f"Employee is deleted: {shift_report_data['user']}"
+                    )
                 self._check_leave_conflict(
                     session,
                     shift_report_data["user"],
                     date=shift_report_data["date"],
+                )
+                place_ids = self._lock_available_places(
+                    session, shift_report_data["project"], data.get("places") or []
                 )
 
                 self._fill_missing_distances(session, shift_report_data)
@@ -352,6 +402,13 @@ class ShiftReportsManager(ShiftManager):
                         details_manager._sync_shift_report_materials(
                             session, detail, created_by
                         )
+
+                session.add_all(
+                    ShiftPlaceRelations(
+                        shift_report_id=new_report.shift_report_id, place_id=place_id
+                    )
+                    for place_id in place_ids
+                )
 
                 from app.adapters.shift_reports.lifecycle_notifications import notify_shift_event
                 notify_shift_event(session, new_report, "created", shift_report_data["created_by"], new_report.shift_report_id)

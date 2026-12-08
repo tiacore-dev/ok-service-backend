@@ -44,6 +44,23 @@ class CreateShiftReportCommand:
     comment: str | None = None
     details: list[CreateShiftReportDetailCommand] | None = None
     created_by: UUID | None = None
+    places: tuple[UUID, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class IdempotencyKey:
+    """Client `Idempotency-Key` and who sent it (`user:<id>` or `api_key:<id>`)."""
+
+    principal: str
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
+class ShiftReportIdempotency:
+    """Stored key of one create operation and the fingerprint of its request."""
+
+    key: str
+    request_hash: str
 
 
 @dataclass(frozen=True, slots=True)

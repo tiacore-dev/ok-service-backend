@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from uuid import UUID
 
 from app.domain.shift_reports import (
-    ShiftReport,
     ShiftReportForbiddenError,
     ShiftReportValidationError,
 )
@@ -11,8 +11,10 @@ from app.domain.shift_reports import (
 from .dto import (
     SHORT_SHIFT_EDITOR_ROLES,
     CreateShiftReportCommand,
+    IdempotencyKey,
     ShiftReportActor,
 )
+from .idempotency import shift_report_idempotency
 from .ports import ShiftReportRepository
 from .work_availability import ensure_new_shift_details_available
 
@@ -22,11 +24,22 @@ class CreateShiftReportUseCase:
     repository: ShiftReportRepository
 
     def execute(
-        self, command: CreateShiftReportCommand, actor: ShiftReportActor
-    ) -> ShiftReport:
+        self,
+        command: CreateShiftReportCommand,
+        actor: ShiftReportActor,
+        idempotency_key: IdempotencyKey | None = None,
+    ) -> UUID:
         command = self.prepare(command, actor)
+        idempotency = shift_report_idempotency(
+            "shift_reports.add", idempotency_key, [command]
+        )
+        # A replay returns the original result even if a work became unavailable.
+        if idempotency is not None:
+            stored = self.repository.find_created_shift_reports(idempotency)
+            if stored is not None:
+                return stored[0]
         ensure_new_shift_details_available(self.repository, [command])
-        return self.repository.create_shift_report(command)
+        return self.repository.create_shift_reports([command], idempotency)[0]
 
     @staticmethod
     def prepare(
@@ -49,4 +62,7 @@ class CreateShiftReportUseCase:
             raise ShiftReportValidationError(
                 "Shift report date_end must be greater than or equal to date_start."
             )
-        return replace(command, created_by=actor.user_id)
+        # Order of places has no meaning; sorting also makes retries hash equal.
+        return replace(
+            command, created_by=actor.user_id, places=tuple(sorted(set(command.places)))
+        )
