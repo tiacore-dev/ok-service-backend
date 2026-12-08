@@ -12,6 +12,26 @@ class AttachmentViewRepository(Protocol):
     ) -> list[Attachment]: ...
 
 
+def attachment_response(attachment: Attachment, target_type: str) -> dict[str, object]:
+    """Serialize attachment metadata; only shift reports expose the nested uploader."""
+    created_by: object = str(attachment.created_by)
+    if target_type == "shift_report":
+        created_by = {
+            "id": str(attachment.created_by),
+            "login": attachment.created_by_login,
+            "name": attachment.created_by_name,
+        }
+    return {
+        "attachment_id": str(attachment.attachment_id),
+        "name": attachment.name,
+        "file_size": attachment.file_size,
+        "checksum": attachment.checksum,
+        "meta": attachment.meta,
+        "created_at": attachment.created_at,
+        "created_by": created_by,
+    }
+
+
 def list_attachment_view_data(
     target_type: str,
     target_id: UUID,
@@ -21,14 +41,6 @@ def list_attachment_view_data(
     """Build attachment metadata for an already authorized view."""
     attachment_repository = repository or SQLAlchemyAttachmentRepository()
     return [
-        {
-            "attachment_id": str(attachment.attachment_id),
-            "name": attachment.name,
-            "file_size": attachment.file_size,
-            "checksum": attachment.checksum,
-            "meta": attachment.meta,
-            "created_at": attachment.created_at,
-            "created_by": str(attachment.created_by),
-        }
+        attachment_response(attachment, target_type)
         for attachment in attachment_repository.list_attachments(target_type, target_id)
     ]

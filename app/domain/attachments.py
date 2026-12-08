@@ -43,3 +43,6 @@ class Attachment:
     meta: dict[str, str]
     created_at: int
     created_by: UUID
+    # Filled by the repository only where the uploader is loaded.
+    created_by_login: str | None = None
+    created_by_name: str | None = None

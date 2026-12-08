@@ -8,7 +8,7 @@ from app.schemas.shift_report_schemas import (
     ShiftReportEditSchema,
 )
 from app.utils.helpers import generate_swagger_model
-from app.web.attachments.contract import attachment_view_model
+from app.web.attachments.contract import shift_report_attachment_view_model
 
 # 1. Создаем модель `ShiftReportDetail`
 shift_report_detail_model = generate_swagger_model(
@@ -171,7 +171,7 @@ shift_report_view_model = Model(
             description="Places selected for this shift with relation comment",
         ),
         "attachments": fields.List(
-            fields.Nested(attachment_view_model),
+            fields.Nested(shift_report_attachment_view_model),
             required=True,
             description="Attachments linked to this shift report",
         ),

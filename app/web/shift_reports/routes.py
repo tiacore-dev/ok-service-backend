@@ -107,7 +107,10 @@ from app.web._typing import (
     get_required_uuid,
     to_plain_dict,
 )
-from app.web.attachments.contract import attachment_view_model
+from app.web.attachments.contract import (
+    attachment_uploader_model,
+    shift_report_attachment_view_model,
+)
 
 logger = logging.getLogger("ok_service")
 
@@ -128,7 +131,10 @@ shift_report_ns.models[shift_report_bulk_msg_model.name] = shift_report_bulk_msg
 shift_report_ns.models[shift_report_edit_model.name] = shift_report_edit_model
 shift_report_ns.models[shift_report_msg_model.name] = shift_report_msg_model
 shift_report_ns.models[shift_report_response.name] = shift_report_response
-shift_report_ns.models[attachment_view_model.name] = attachment_view_model
+shift_report_ns.models[attachment_uploader_model.name] = attachment_uploader_model
+shift_report_ns.models[shift_report_attachment_view_model.name] = (
+    shift_report_attachment_view_model
+)
 shift_report_ns.models[shift_report_all_response.name] = shift_report_all_response
 shift_report_ns.models[shift_report_view_model.name] = shift_report_view_model
 shift_report_ns.models[work_unavailable_error_model.name] = work_unavailable_error_model

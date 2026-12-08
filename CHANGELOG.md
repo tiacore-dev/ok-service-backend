@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- OK-158: вложения сменного отчёта возвращают автора загрузки:
+  `created_by` — объект `{id, login, name}` (`login`/`name` — `null`, если
+  пользователь недоступен), `created_at` — Unix ms (UTC). Касается
+  `GET/POST /shift_reports/{shift_report_id}/attachments` и `attachments` в
+  `GET /shift_reports/{shift_report_id}/view`. Автор подгружается тем же запросом
+  (без N+1). Swagger: модели `AttachmentUploader`, `ShiftReportAttachmentView`,
+  `ShiftReportAttachmentList`. См. `docs/attachments.md`.
+  **Breaking change:** для вложений смены `created_by` был строкой UUID, теперь
+  объект; UUID доступен как `created_by.id`. Вложения проектов, объектов, мест,
+  приёмок и комментариев не изменились.
+
 - Релизная автоматика: перед деплоем или публикацией существующего образа
   `X.Y.Z` проверяется, что он и кандидат `master-<SHA>` — один digest (и он же
   digest сборки прогона), а метки `revision`/`version` верны; иначе `select`/

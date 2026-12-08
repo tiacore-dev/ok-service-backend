@@ -128,7 +128,9 @@ class AttachmentUseCase:
                         created_by=actor.user_id,
                     )
                 )
-            self.repository.create_attachments(target_type, target_id, uploaded)
+            persisted = self.repository.create_attachments(
+                target_type, target_id, uploaded
+            )
         except Exception:
             for attachment in uploaded:
                 try:
@@ -140,7 +142,7 @@ class AttachmentUseCase:
                         cleanup_error,
                     )
             raise
-        return uploaded
+        return persisted
 
     def list(
         self, target_type: str, target_id: UUID, actor: AttachmentActor
