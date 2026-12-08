@@ -9,6 +9,7 @@ class MaterialCreateSchema(Schema):
         required=True, error_messages={"required": "Field 'name' is required."}
     )
     measurement_unit = fields.UUID(required=False, allow_none=True)
+    category_id = fields.UUID(required=False, allow_none=True)
 
 
 class MaterialEditSchema(Schema):
@@ -17,6 +18,7 @@ class MaterialEditSchema(Schema):
 
     name = fields.String(required=False, allow_none=True)
     measurement_unit = fields.UUID(required=False, allow_none=True)
+    category_id = fields.UUID(required=False, allow_none=True)
     deleted = fields.Boolean(required=False, allow_none=True)
 
 
@@ -36,6 +38,7 @@ class MaterialFilterSchema(Schema):
     )
     name = fields.String(required=False)
     measurement_unit = fields.UUID(required=False)
+    category_id = fields.UUID(required=False)
     deleted = fields.Boolean(required=False)
     sort_by = fields.String(required=False)
     sort_order = fields.String(

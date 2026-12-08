@@ -26,8 +26,11 @@ class FakeRepository:
             return self.material
         return None
 
-    def update_material(self, material: Material) -> Material | None:
+    def update_material(
+        self, material: Material, *, update_category: bool = False
+    ) -> Material | None:
         self.updated = material
+        self.update_category = update_category
         self.material = material
         return material
 
@@ -72,3 +75,30 @@ def test_update_material_use_case():
 
     assert result.name == "Gravel"
     assert result.deleted is True
+
+
+def test_material_repository_writes_category_only_when_set():
+    from app.adapters.materials.sqlalchemy_repository import (
+        SQLAlchemyMaterialRepository,
+    )
+
+    material = Material(
+        material_id=uuid4(),
+        name="Sand",
+        measurement_unit=uuid4(),
+        created_by=uuid4(),
+        created_at=1,
+        category_id=uuid4(),
+    )
+    calls = []
+
+    class StubManager:
+        def update(self, **kwargs):
+            calls.append(kwargs)
+
+    repository = SQLAlchemyMaterialRepository(manager=StubManager())  # type: ignore[arg-type]
+    repository.update_material(material)
+    repository.update_material(material, update_category=True)
+
+    assert "category_id" not in calls[0]
+    assert calls[1]["category_id"] == material.category_id

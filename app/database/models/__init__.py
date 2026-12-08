@@ -19,6 +19,7 @@ from .key_permission_type_relations import (
 from .leaves import AbsenceReason as AbsenceReason
 from .leaves import Leaves as Leaves
 from .logs import Logs as Logs
+from .material_categories import MaterialCategories as MaterialCategories
 from .materials import Materials as Materials
 from .measurement_units import MeasurementUnits as MeasurementUnits
 from .object_statuses import ObjectStatuses as ObjectStatuses

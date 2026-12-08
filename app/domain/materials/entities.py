@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -15,6 +15,9 @@ class Material:
     created_by: UUID
     created_at: int
     deleted: bool = False
+    category_id: UUID | None = None
+    # Root-first ``(id, name)`` pairs; read-only, resolved from the category tree.
+    category_path: tuple[tuple[UUID, str], ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         if not str(self.name).strip():
@@ -38,4 +41,6 @@ class Material:
             created_by=self.created_by,
             created_at=self.created_at,
             deleted=self.deleted if deleted is None else deleted,
+            category_id=self.category_id,
+            category_path=self.category_path,
         )

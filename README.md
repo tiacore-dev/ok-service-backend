@@ -35,6 +35,7 @@
 
 - [docs/shift-standards.md](./docs/shift-standards.md) - поля стандарта смены, валидация, PATCH и миграция.
 - [docs/work-category-hierarchy.md](./docs/work-category-hierarchy.md) - иерархия категорий работ через `parent_id`, защита от циклов и миграция.
+- [docs/material-category-hierarchy.md](./docs/material-category-hierarchy.md) - дерево категорий материалов, назначение категории материалу, `category_path` в поиске, правила удаления, блокировки и права API-ключей.
 - [docs/work-price-availability.md](./docs/work-price-availability.md) - допустимые цены работ (`>= 0` и `-1`), запрет недоступных работ для категории исполнителя смены и поля доступности в API выбора работ.
 - [docs/release-process.md](./docs/release-process.md) - автоматические production-релизы: SemVer из Conventional Commits, теги `vX.Y.Z`, GitHub Releases, первый релиз `1.0.0`, повторы и восстановление.
 

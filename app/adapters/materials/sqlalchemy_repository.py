@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID
 
-from app.adapters._typing import normalize_result
-from app.database.managers.materials_manager import MaterialsManager
+from app.adapters._typing import normalize_result, to_uuid
+from app.database.managers.materials_manager import (
+    MaterialCategoriesManager,
+    MaterialsManager,
+)
 from app.domain.materials import Material
 from app.use_cases.materials.dto import MaterialListQuery
 from app.use_cases.materials.ports import MaterialRepository
@@ -15,6 +19,24 @@ from .mappers import material_dict_to_entity, material_entity_to_create_payload
 @dataclass(slots=True)
 class SQLAlchemyMaterialRepository(MaterialRepository):
     manager: MaterialsManager = field(default_factory=MaterialsManager)
+    category_manager: MaterialCategoriesManager = field(
+        default_factory=MaterialCategoriesManager
+    )
+
+    def _to_entities(self, records: list[dict[str, Any]]) -> list[Material]:
+        # One recursive query for the whole page: no per-material lookups.
+        paths = self.category_manager.get_paths(
+            to_uuid(record.get("category_id")) for record in records
+        )
+        return [
+            material_dict_to_entity(
+                {
+                    **record,
+                    "category_path": paths.get(to_uuid(record.get("category_id")), ()),
+                }
+            )
+            for record in records
+        ]
 
     def create_material(self, material: Material) -> Material:
         created = self.manager.add(**material_entity_to_create_payload(material))
@@ -27,14 +49,19 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
         record = normalize_result(self.manager.get_by_id(material_id))
         if record is None:
             return None
-        return material_dict_to_entity(record)
+        return self._to_entities([record])[0]
 
-    def update_material(self, material: Material) -> Material | None:
+    def update_material(
+        self, material: Material, *, update_category: bool = False
+    ) -> Material | None:
+        # Write category_id only when asked: a stale read must not undo a concurrent move.
+        category = {"category_id": material.category_id} if update_category else {}
         updated = self.manager.update(
             record_id=material.material_id,
             name=material.name,
             measurement_unit=material_entity_to_create_payload(material)["measurement_unit"],
             deleted=material.deleted,
+            **category,
         )
         record = normalize_result(updated)
         if record is None:
@@ -54,5 +81,6 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
             name=query.name,
             measurement_unit=query.measurement_unit,
             deleted=query.deleted,
+            category_id=query.category_id,
         )
-        return [material_dict_to_entity(record) for record in records]
+        return self._to_entities(records)

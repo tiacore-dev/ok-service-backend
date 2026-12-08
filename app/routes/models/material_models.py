@@ -7,6 +7,14 @@ from app.utils.helpers import generate_swagger_model
 material_create_model = generate_swagger_model(MaterialCreateSchema(), "MaterialCreate")
 material_edit_model = generate_swagger_model(MaterialEditSchema(), "MaterialEdit")
 
+material_category_path_item_model = Model(
+    "MaterialCategoryPathItem",
+    {
+        "id": fields.String(required=True, description="ID of the material category"),
+        "name": fields.String(required=True, description="Name of the material category"),
+    },
+)
+
 material_model = Model(
     "Material",
     {
@@ -20,6 +28,13 @@ material_model = Model(
         ),
         "created_by": fields.String(required=True, description="Creator of material"),
         "deleted": fields.Boolean(required=True, description="Deletion status"),
+        "category_id": fields.String(
+            required=False, description="ID of the material category; null if uncategorized"
+        ),
+        "category_path": fields.List(
+            fields.Nested(material_category_path_item_model),
+            description="Category hierarchy from root to the assigned category; [] if uncategorized",
+        ),
     },
 )
 
@@ -59,6 +74,9 @@ material_filter_parser.add_argument(
 material_filter_parser.add_argument("name", type=str, help="Filter by name")
 material_filter_parser.add_argument(
     "measurement_unit", type=str, help="Filter by measurement unit"
+)
+material_filter_parser.add_argument(
+    "category_id", type=str, help="Filter by directly assigned material category"
 )
 material_filter_parser.add_argument(
     "deleted",

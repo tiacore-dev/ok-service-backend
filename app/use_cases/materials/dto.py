@@ -9,6 +9,7 @@ class CreateMaterialCommand:
     name: str
     created_by: UUID
     measurement_unit: UUID | None = None
+    category_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +18,9 @@ class UpdateMaterialCommand:
     name: str | None = None
     measurement_unit: UUID | None = None
     deleted: bool | None = None
+    # Omitted keeps the category; set with ``None`` removes it.
+    category_id: UUID | None = None
+    category_id_is_set: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,3 +32,4 @@ class MaterialListQuery:
     name: str | None = None
     measurement_unit: UUID | None = None
     deleted: bool | None = None
+    category_id: UUID | None = None

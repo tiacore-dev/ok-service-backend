@@ -51,6 +51,18 @@ API_KEY_PERMISSIONS = (
     ("materials-edit", "PATCH /materials/{material_id}/edit"),
     ("materials-list", "GET /materials/all"),
     ("materials-view", "GET /materials/{material_id}/view"),
+    ("material-categories-create", "POST /material_categories/add"),
+    (
+        "material-categories-delete-hard",
+        "DELETE /material_categories/{material_category_id}/delete/hard",
+    ),
+    (
+        "material-categories-delete-soft",
+        "PATCH /material_categories/{material_category_id}/delete/soft",
+    ),
+    ("material-categories-edit", "PATCH /material_categories/{material_category_id}/edit"),
+    ("material-categories-list", "GET /material_categories/all"),
+    ("material-categories-view", "GET /material_categories/{material_category_id}/view"),
     (
         "objects-attachments-delete",
         "DELETE /objects/{object_id}/attachments/{attachment_id}",

@@ -1,7 +1,8 @@
 import logging
 from decimal import Decimal
 
-from sqlalchemy import inspect
+from sqlalchemy import bindparam, inspect, text
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.database.managers.abstract_manager import BaseDBManager
@@ -9,6 +10,7 @@ from app.database.managers.project_material_matching import validate_shift_mater
 from app.database.models import (
     Acceptances,
     AcceptanceStatusHistory,
+    MaterialCategories,
     Materials,
     Objects,
     ProjectMaterials,
@@ -22,15 +24,185 @@ from app.database.models import (
 from app.domain.project_materials.policies import (
     ensure_project_material_identity_unchanged,
 )
+from app.domain.material_categories import (
+    MaterialCategoryNotEmptyError,
+    ensure_valid_parent,
+)
+from app.domain.materials import MaterialValidationError
 from app.domain.work_acceptance_relations import WorkAcceptanceQuantityExceededError
 
 logger = logging.getLogger("ok_service")
+
+# Root-first path of every requested category. The ``visited`` array stops the
+# walk on a repeated id, so corrupted cyclic data still terminates.
+_CATEGORY_PATHS_SQL = text(
+    """
+    WITH RECURSIVE lineage(start_id, material_category_id, name, parent_id, depth, visited) AS (
+        SELECT c.material_category_id, c.material_category_id, c.name, c.parent_id, 0,
+               ARRAY[c.material_category_id]
+        FROM material_categories c
+        WHERE c.material_category_id = ANY(:ids)
+        UNION ALL
+        SELECT l.start_id, p.material_category_id, p.name, p.parent_id, l.depth + 1,
+               l.visited || p.material_category_id
+        FROM lineage l
+        JOIN material_categories p ON p.material_category_id = l.parent_id
+        WHERE p.material_category_id <> ALL(l.visited)
+    )
+    SELECT start_id, material_category_id, name FROM lineage ORDER BY start_id, depth DESC
+    """
+).bindparams(bindparam("ids", type_=ARRAY(UUID(as_uuid=True))))
+
+
+def material_category_paths(session, category_ids):
+    """Map each category id to its root-first ``[(id, name), ...]`` path in one query."""
+    ids = list({item for item in category_ids if item is not None})
+    if not ids:
+        return {}
+    paths = {}
+    for start_id, category_id, name in session.execute(_CATEGORY_PATHS_SQL, {"ids": ids}):
+        paths.setdefault(start_id, []).append((category_id, name))
+    return paths
+
+
+def lock_material_category_tree(session):
+    """Serialize every check-then-write on the category tree and on material
+    assignment, so opposing moves and delete-vs-assign races cannot interleave.
+    Released at commit/rollback."""
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": "material_categories:tree"},
+    )
+
+
+def _ensure_assignable_category(session, category_id):
+    if category_id is None:
+        return
+    lock_material_category_tree(session)
+    deleted = (
+        session.query(MaterialCategories.deleted)
+        .filter(MaterialCategories.material_category_id == category_id)
+        .scalar()
+    )
+    if deleted is None:
+        raise MaterialValidationError("Material category not found.")
+    if deleted:
+        raise MaterialValidationError("Material category is deleted.")
 
 
 class MaterialsManager(BaseDBManager):
     @property
     def model(self):
         return Materials
+
+    def add(self, **kwargs):
+        with self.session_scope() as session:
+            _ensure_assignable_category(session, kwargs.get("category_id"))
+            record = Materials(**kwargs)
+            session.add(record)
+            session.flush()
+            return record.to_dict()
+
+    def update(self, record_id, **kwargs):
+        # category_id=None means "unassign"; other None values mean "keep".
+        fields = {
+            key: value
+            for key, value in kwargs.items()
+            if value is not None or key == "category_id"
+        }
+        with self.session_scope() as session:
+            record = session.get(Materials, record_id)
+            if record is None:
+                return None
+            if fields.get("category_id") not in (None, record.category_id):
+                _ensure_assignable_category(session, fields["category_id"])
+            for key, value in fields.items():
+                setattr(record, key, value)
+            session.flush()
+            return record.to_dict()
+
+
+class MaterialCategoriesManager(BaseDBManager):
+    @property
+    def model(self):
+        return MaterialCategories
+
+    def get_paths(self, category_ids):
+        with self.session_scope() as session:
+            return material_category_paths(session, category_ids)
+
+    @staticmethod
+    def _check_parent(session, category_id, parent_id):
+        parent_deleted = (
+            session.query(MaterialCategories.deleted)
+            .filter(MaterialCategories.material_category_id == parent_id)
+            .scalar()
+        )
+        lineage = material_category_paths(session, [parent_id]).get(parent_id, [])
+        ensure_valid_parent(
+            category_id, parent_id, parent_deleted, [item for item, _ in lineage]
+        )
+
+    def add_category(self, **kwargs):
+        with self.session_scope() as session:
+            lock_material_category_tree(session)
+            if kwargs.get("parent_id") is not None:
+                self._check_parent(
+                    session, kwargs["material_category_id"], kwargs["parent_id"]
+                )
+            record = MaterialCategories(**kwargs)
+            session.add(record)
+            session.flush()
+            return record.to_dict()
+
+    def update_category(self, record_id, *, name=None, parent_id=None, move=False):
+        """Rename and/or move; ``move`` with ``parent_id=None`` moves to the root."""
+        with self.session_scope() as session:
+            lock_material_category_tree(session)
+            record = session.get(MaterialCategories, record_id)
+            if record is None:
+                return None
+            if move and parent_id is not None and parent_id != record.parent_id:
+                self._check_parent(session, record_id, parent_id)
+            if name is not None:
+                record.name = name
+            if move:
+                record.parent_id = parent_id
+            session.flush()
+            return record.to_dict()
+
+    def delete_category(self, record_id, *, hard):
+        """Soft or hard delete an empty category; soft-deleted children and
+        materials still count, because they keep referencing the category."""
+        with self.session_scope() as session:
+            lock_material_category_tree(session)
+            record = session.get(MaterialCategories, record_id)
+            if record is None:
+                return None
+            blockers = []
+            if session.query(
+                session.query(MaterialCategories)
+                .filter(MaterialCategories.parent_id == record_id)
+                .exists()
+            ).scalar():
+                blockers.append("child categories")
+            if session.query(
+                session.query(Materials).filter(Materials.category_id == record_id).exists()
+            ).scalar():
+                blockers.append("materials")
+            if blockers:
+                raise MaterialCategoryNotEmptyError(
+                    f"Material category is not empty: it has {' and '.join(blockers)}. "
+                    "Move them to another category first."
+                )
+            result = record.to_dict()
+            if hard:
+                session.delete(record)
+            else:
+                record.deleted = True
+                result["deleted"] = True
+            session.flush()
+            return result
 
 
 class WorkMaterialRelationsManager(BaseDBManager):

@@ -19,6 +19,7 @@ from app.decorators import admin_required, api_key_or_jwt_required
 from app.domain.materials import MaterialNotFoundError, MaterialValidationError
 from app.routes.models.material_models import (
     material_all_response,
+    material_category_path_item_model,
     material_create_model,
     material_edit_model,
     material_filter_parser,
@@ -47,6 +48,7 @@ from app.web._typing import (
     get_optional_str,
     get_optional_uuid,
     get_required_uuid,
+    has_field,
     to_plain_dict,
 )
 
@@ -60,17 +62,20 @@ material_ns.models[material_msg_model.name] = material_msg_model
 material_ns.models[material_response.name] = material_response
 material_ns.models[material_all_response.name] = material_all_response
 material_ns.models[material_model.name] = material_model
+material_ns.models[material_category_path_item_model.name] = material_category_path_item_model
 
 
 class MaterialCreatePayload(TypedDict):
     name: str
     measurement_unit: NotRequired[UUID | None]
+    category_id: NotRequired[UUID | None]
 
 
 class MaterialEditPayload(TypedDict, total=False):
     name: str
     measurement_unit: NotRequired[UUID | None]
     deleted: bool
+    category_id: NotRequired[UUID | None]
 
 
 class MaterialFilterPayload(TypedDict, total=False):
@@ -81,6 +86,7 @@ class MaterialFilterPayload(TypedDict, total=False):
     name: str
     measurement_unit: UUID
     deleted: bool
+    category_id: UUID
 
 
 def get_jwt_identity():
@@ -147,6 +153,7 @@ class MaterialAdd(Resource):
                 CreateMaterialCommand(
                     name=data["name"],
                     measurement_unit=get_optional_uuid(data, "measurement_unit"),
+                    category_id=get_optional_uuid(data, "category_id"),
                     created_by=get_required_uuid(
                         current_user, "user_id", "Current user id is required"
                     ),
@@ -268,6 +275,8 @@ class MaterialEdit(Resource):
                     name=get_optional_str(data, "name"),
                     measurement_unit=get_optional_uuid(data, "measurement_unit"),
                     deleted=get_optional_bool(data, "deleted"),
+                    category_id=get_optional_uuid(data, "category_id"),
+                    category_id_is_set=has_field(data, "category_id"),
                 )
             )
             return {
@@ -302,6 +311,7 @@ class MaterialAll(Resource):
                 name=get_optional_str(args, "name"),
                 measurement_unit=get_optional_uuid(args, "measurement_unit"),
                 deleted=get_optional_bool(args, "deleted"),
+                category_id=get_optional_uuid(args, "category_id"),
             )
             materials = ListMaterialsUseCase(repository=_repository()).execute(query)
             return {
