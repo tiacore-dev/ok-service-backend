@@ -358,3 +358,10 @@ def test_objects_collection_can_be_empty(grouped_web):
     response = client.get("/objects/get-stat", headers=headers())
     assert response.status_code == 200
     assert response.json["stats"] == expected
+
+
+def test_batched_stats_raise_on_db_error_instead_of_empty_stats():
+    session = Mock()
+    session.query.side_effect = RuntimeError("statement timeout")
+    with pytest.raises(RuntimeError, match="statement timeout"):
+        ProjectsManager(session=session).get_project_stats_many([uuid4()])

@@ -17,6 +17,8 @@ class GenerationParameters:
     users: tuple[UUID, ...] = ()
     projects: tuple[UUID, ...] = ()
     shift_report_id: UUID | None = None
+    search: str | None = None
+    objects: tuple[UUID, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

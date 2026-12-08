@@ -478,7 +478,7 @@ class ProjectsManager(BaseDBManager):
                 return stats_by_project
         except Exception as error:
             logger.error("Error fetching batched project statistics: %s", error)
-            return {project_id: {} for project_id in project_ids}
+            raise
 
     def get_project_material_stats(self, project_id):
         """Return plan and signed factual material aggregates for one project."""

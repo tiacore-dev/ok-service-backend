@@ -4,6 +4,7 @@ from typing import Any
 
 from marshmallow import Schema, ValidationError, fields, validate, validates_schema
 
+from app.domain.projects.statuses import ProjectStatus
 from app.domain.template_generation.period import validate_report_period_end
 from app.domain.templates import TemplateTypes
 
@@ -485,6 +486,189 @@ class ObjectAggregatePrintSchema(ObjectPrintSchema):
     )
 
 
+class WorkProgressRequestSchema(PrintSchema):
+    search = fields.String(
+        load_default=None,
+        metadata=meta(
+            "Поиск по названию объекта, как на экране; пусто — без фильтра", None
+        ),
+    )
+    objects = fields.List(
+        fields.UUID(),
+        load_default=list,
+        metadata=meta("Объекты; пустой массив — без фильтра", []),
+    )
+    projects = fields.List(
+        fields.UUID(),
+        load_default=list,
+        metadata=meta("Спецификации; пустой массив — без фильтра", []),
+    )
+
+
+class WorkProgressParametersPrintSchema(PrintSchema):
+    search = fields.String(
+        required=True,
+        allow_none=True,
+        metadata=meta("Поиск по названию объекта; null — без фильтра", None),
+    )
+    objects = fields.List(
+        fields.Nested(ObjectPrintSchema),
+        required=True,
+        metadata=meta("Выбранные объекты; пусто — без фильтра", []),
+    )
+    projects = fields.List(
+        fields.Nested(ProjectPrintSchema),
+        required=True,
+        metadata=meta("Выбранные спецификации; пусто — без фильтра", []),
+    )
+
+
+def _stat(title: str, example: float | None) -> fields.Float:
+    return fields.Float(required=True, allow_none=True, metadata=meta(title, example))
+
+
+class WorkProgressStatsPrintSchema(PrintSchema):
+    """Fields and null semantics of the existing object/project work statistics."""
+
+    project_work_quantity = _stat("Плановое количество работ", 100.0)
+    project_work_summ = _stat("Плановая сметная стоимость работ", 15025.0)
+    shift_report_details_quantity = _stat("Фактическое количество работ", 40.0)
+    shift_report_details_summ = _stat("Фактический ФОТ (суммы исполнителям)", 5600.0)
+    shift_report_details_summ_by_estimate = _stat(
+        "Фактическая стоимость работ по смете", 6010.0
+    )
+    presented_quantity = _stat("Предъявлено к приёмке, количество", None)
+    presented_summ = _stat("Предъявлено к приёмке, стоимость", None)
+    accepted_quantity = _stat("Принято (документы подписаны), количество", None)
+    accepted_summ = _stat("Принято (документы подписаны), стоимость", None)
+
+
+class WorkProgressWorkPrintSchema(WorkProgressStatsPrintSchema):
+    work_id = fields.UUID(
+        required=True,
+        metadata=meta("ID работы каталога", "00000000-0000-0000-0000-000000000005"),
+    )
+    project_work_name = fields.String(
+        required=True,
+        allow_none=True,
+        metadata=meta("Наименование позиции спецификации", "Монтаж по спецификации"),
+    )
+
+
+class MaterialProgressStatsPrintSchema(PrintSchema):
+    """Existing material summary: missing values are summed as zero there too."""
+
+    project_material_quantity = fields.Float(
+        required=True, metadata=meta("Плановое количество материалов", 60.0)
+    )
+    project_material_summ = fields.Float(
+        required=True, metadata=meta("Плановая стоимость материалов", 1530.0)
+    )
+    shift_report_material_quantity = fields.Float(
+        required=True, metadata=meta("Фактический расход материалов", 6.0)
+    )
+    shift_report_material_summ_by_estimate = fields.Float(
+        required=True, metadata=meta("Фактическая стоимость расхода по смете", 153.0)
+    )
+
+
+class MaterialProgressMaterialPrintSchema(MaterialProgressStatsPrintSchema):
+    material_id = fields.UUID(
+        required=True,
+        metadata=meta("ID материала каталога", "00000000-0000-0000-0000-000000000006"),
+    )
+    material_name = fields.String(
+        required=True,
+        allow_none=True,
+        metadata=meta("Наименование материала", "Крепёж"),
+    )
+
+
+class WorkProgressProjectPrintSchema(ProjectPrintSchema):
+    status = fields.String(
+        required=True,
+        validate=validate.OneOf([status.value for status in ProjectStatus]),
+        metadata=meta("Статус спецификации", "in_progress"),
+    )
+    status_label = fields.String(
+        required=True, metadata=meta("Статус спецификации по-русски", "В работе")
+    )
+    payroll_plan = fields.Float(
+        required=True,
+        allow_none=True,
+        metadata=meta("Плановый ФОТ спецификации", 8000.0),
+    )
+    stats = fields.Nested(
+        WorkProgressStatsPrintSchema,
+        required=True,
+        metadata=meta("Итог работ спецификации", {}),
+    )
+    material_totals = fields.Nested(
+        MaterialProgressStatsPrintSchema,
+        required=True,
+        metadata=meta("Итог материалов спецификации", {}),
+    )
+    works = fields.List(
+        fields.Nested(WorkProgressWorkPrintSchema),
+        required=True,
+        metadata=meta("Работы спецификации по work_id, включая без факта", []),
+    )
+    materials = fields.List(
+        fields.Nested(MaterialProgressMaterialPrintSchema),
+        required=True,
+        metadata=meta("Материалы спецификации по material_id", []),
+    )
+
+
+class WorkProgressObjectPrintSchema(ObjectPrintSchema):
+    status = fields.String(
+        required=True, allow_none=True, metadata=meta("Статус объекта", "active")
+    )
+    status_label = fields.String(
+        required=True,
+        allow_none=True,
+        metadata=meta("Статус объекта по-русски", "Действующий"),
+    )
+    stats = fields.Nested(
+        WorkProgressStatsPrintSchema,
+        required=True,
+        metadata=meta("Итог работ объекта", {}),
+    )
+    material_totals = fields.Nested(
+        MaterialProgressStatsPrintSchema,
+        required=True,
+        metadata=meta("Итог материалов объекта", {}),
+    )
+    projects = fields.List(
+        fields.Nested(WorkProgressProjectPrintSchema),
+        required=True,
+        metadata=meta("Неудалённые спецификации объекта, включая без факта", []),
+    )
+
+
+class WorkProgressTemplateDataSchema(PrintSchema):
+    parameters = fields.Nested(
+        WorkProgressParametersPrintSchema,
+        required=True,
+        metadata=meta("Параметры отчёта", {}),
+    )
+    total = fields.Nested(
+        WorkProgressStatsPrintSchema,
+        required=True,
+        metadata=meta("Итог работ по всем объектам выборки", {}),
+    )
+    material_totals = fields.Nested(
+        MaterialProgressStatsPrintSchema,
+        required=True,
+        metadata=meta("Итог материалов по всем объектам выборки", {}),
+    )
+    objects = fields.List(
+        fields.Nested(WorkProgressObjectPrintSchema),
+        required=True,
+        metadata=meta("Объекты выборки со спецификациями", []),
+    )
+
+
 class WorkTypesTemplateDataSchema(PrintSchema):
     works = fields.List(
         fields.Nested(WorkPrintSchema),
@@ -550,6 +734,7 @@ TEMPLATE_DATA_SCHEMAS: dict[TemplateTypes, type[Schema]] = {
     TemplateTypes.SHIFT_REPORT_LIST: ShiftReportListTemplateDataSchema,
     TemplateTypes.PAYROLL: PayrollTemplateDataSchema,
     TemplateTypes.OBJECT_REPORT: ObjectReportTemplateDataSchema,
+    TemplateTypes.WORK_PROGRESS: WorkProgressTemplateDataSchema,
 }
 
 

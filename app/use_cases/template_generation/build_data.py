@@ -90,6 +90,18 @@ class BuildDocumentData:
                     reports[0], details=True, materials=True
                 )
             }
+        elif kind == TemplateTypes.WORK_PROGRESS:
+            # No period: the Work Progress statistics are cumulative.
+            # Resolve ids first so unknown ones fail before the heavy selection.
+            printed_parameters = {
+                "search": parameters.search or None,
+                "objects": self.repository.objects(parameters.objects),
+                "projects": self.repository.projects(parameters.projects),
+            }
+            data = dict(
+                self.repository.work_progress(parameters),
+                parameters=printed_parameters,
+            )
         else:
             if parameters.date_from is None or parameters.date_to is None:
                 raise ValueError("Для отчёта требуется период date_from/date_to")

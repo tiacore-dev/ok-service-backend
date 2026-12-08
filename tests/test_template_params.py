@@ -188,3 +188,42 @@ def test_params_swagger_contract(params_web):
         "parameters",
         "schema",
     }
+
+
+def test_work_progress_catalog_matches_real_document_paths():
+    result = MarshmallowTemplateParametersProvider().describe(TemplateTypes.WORK_PROGRESS)
+    assert result.schema["title"] == "Прогресс работ"
+    for path in (
+        "parameters.search",
+        "parameters.objects[i].object_id",
+        "total.shift_report_details_summ",
+        "material_totals.shift_report_material_summ_by_estimate",
+        "objects[i].status_label",
+        "objects[i].stats.accepted_summ",
+        "objects[i].projects[i].status",
+        "objects[i].projects[i].payroll_plan",
+        "objects[i].projects[i].works[i].project_work_quantity",
+        "objects[i].projects[i].materials[i].material_name",
+    ):
+        assert path in result.parameters
+
+    def leaf_paths(value, prefix=""):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield from leaf_paths(item, f"{prefix}.{key}" if prefix else key)
+        elif isinstance(value, list):
+            for item in value:
+                yield from leaf_paths(item, f"{prefix}[i]")
+        else:
+            yield prefix
+
+    # Every field of a full serialized document is in the catalog, and no alias leaks.
+    document = template_data_schema(TemplateTypes.WORK_PROGRESS).dump(
+        result.schema["example"]
+    )
+    assert set(leaf_paths(document)) <= set(result.parameters)
+    assert "objects[i]" not in document
+    node = result.schema
+    for segment in ["objects[i]", "projects[i]", "payroll_plan"]:
+        node = node["properties"][segment]
+    assert node["type"] == ["number", "null"]

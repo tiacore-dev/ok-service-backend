@@ -9,6 +9,7 @@ class TemplateTypes(str, Enum):
     SHIFT_REPORT_LIST = "shift_report_list"
     PAYROLL = "payroll"
     OBJECT_REPORT = "object_report"
+    WORK_PROGRESS = "work_progress"
 
     def label(self) -> str:
         return {
@@ -17,6 +18,7 @@ class TemplateTypes(str, Enum):
             self.SHIFT_REPORT_LIST: "Отчет по смене - список",
             self.PAYROLL: "Зарплатная ведомость",
             self.OBJECT_REPORT: "Отчет по объектам",
+            self.WORK_PROGRESS: "Прогресс работ",
         }[self]
 
 

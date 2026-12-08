@@ -11,7 +11,10 @@ from app.adapters.template_generation.data_repository import (
     shift_data,
 )
 from app.domain.templates import TemplateTypes
-from app.schemas.template_data_schemas import ShiftReportFullPrintSchema
+from app.schemas.template_data_schemas import (
+    ShiftReportFullPrintSchema,
+    WorkProgressTemplateDataSchema,
+)
 from app.use_cases.template_generation.build_data import (
     BuildDocumentData,
     period_bounds,
@@ -71,6 +74,26 @@ class Repository:
 
     def leaves(self, user, start, end):
         return self.absences
+
+    def objects(self, ids):
+        return [
+            dict(self.reports[0].registry["object"], object_id=identifier)
+            for identifier in ids
+        ]
+
+    def work_progress(self, parameters):
+        self.query = (parameters, None, None)
+        data = object_result(
+            WorkProgressTemplateDataSchema().load(
+                example(WorkProgressTemplateDataSchema())
+            )
+        )
+        data.pop("parameters")
+        project = data["objects"][0]["projects"][0]
+        project.update(payroll_plan=None)
+        project["stats"].update(project_work_summ=D("35.125"), accepted_summ=None)
+        project["material_totals"].update(project_material_summ=D(0))
+        return data
 
 
 def builder(repo):
@@ -299,3 +322,40 @@ def test_serializer_rejects_non_object_output(monkeypatch, result):
         TemplateGenerationError, match="Printable data must be an object"
     ):
         MarshmallowDocumentDataSerializer().serialize(TemplateTypes.WORK_TYPES, {})
+
+
+def test_work_progress_needs_no_period_and_keeps_numbers_and_nulls():
+    repo = Repository()
+    object_id, project_id = uuid4(), uuid4()
+    parameters = GenerationParameters(
+        search="", objects=(object_id,), projects=(project_id,)
+    )
+    result = builder(repo).execute(TemplateTypes.WORK_PROGRESS, parameters)
+    assert repo.query == (parameters, None, None)
+    assert result["parameters"]["search"] is None  # empty search means no filter
+    assert [row["object_id"] for row in result["parameters"]["objects"]] == [
+        str(object_id)
+    ]
+    assert [row["project_id"] for row in result["parameters"]["projects"]] == [
+        str(project_id)
+    ]
+    project = result["objects"][0]["projects"][0]
+    assert project["payroll_plan"] is None
+    assert project["stats"]["project_work_summ"] == 35.125
+    assert isinstance(project["stats"]["project_work_summ"], float)
+    assert project["stats"]["accepted_summ"] is None
+    assert project["material_totals"]["project_material_summ"] == 0
+
+
+def test_work_progress_checks_ids_before_heavy_selection():
+    repo = Repository()
+
+    def missing(ids):
+        raise ValueError("Не найдены значения параметра object_id")
+
+    repo.objects = missing
+    with pytest.raises(ValueError, match="object_id"):
+        builder(repo).execute(
+            TemplateTypes.WORK_PROGRESS, GenerationParameters(objects=(uuid4(),))
+        )
+    assert repo.query is None  # work_progress never ran

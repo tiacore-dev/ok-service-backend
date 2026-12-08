@@ -14,7 +14,10 @@ from app.domain.templates import (
     TemplateTypes,
 )
 from app.schemas.template_schemas import TemplateGenerateSchema
-from app.use_cases.template_generation.dto import GeneratedDocument
+from app.use_cases.template_generation.dto import (
+    GeneratedDocument,
+    GenerationParameters,
+)
 from app.web.template_generation import routes
 from tests.test_template_data_schemas import object_result
 from tests.test_template_use_case import case
@@ -127,6 +130,12 @@ def test_generation_requires_authentication(generation_web):
                 "projects": str(uuid4()),
             },
         },
+        {"template_type": "work_progress", "parameters": {"objects": str(uuid4())}},
+        {"template_type": "work_progress", "parameters": {"objects": ["bad"]}},
+        {"template_type": "work_progress", "parameters": {"projects": None}},
+        {"template_type": "work_progress", "parameters": {"search": 1}},
+        {"template_type": "work_progress", "parameters": {"date_from": "2026-10-05"}},
+        {"template_type": "work_progress", "parameters": {"users": []}},
     ],
 )
 def test_invalid_requests_return_400_without_generation(generation_web, payload):
@@ -174,6 +183,8 @@ def test_maximum_period_end_returns_400_before_template_lookup(generation_web, k
                 "projects": [],
             },
         ),
+        ("work_progress", {}),
+        ("work_progress", {"search": None, "objects": [], "projects": []}),
     ],
 )
 def test_valid_parameters_are_normalized(kind, parameters):
@@ -446,3 +457,50 @@ def test_invalid_backend_print_data_returns_generic_500_and_logs_cause(
     assert isinstance(error, TemplateGenerationError)
     assert isinstance(error.__cause__, ValidationError)
     assert "name" in str(error.__cause__.messages)
+
+
+def test_work_progress_generation_uses_default_template_and_service_contract(
+    generation_web, monkeypatch
+):
+    app, client, dependencies = generation_web
+    assert dependencies.template is not None
+    dependencies.template = replace(
+        dependencies.template, template_type=TemplateTypes.WORK_PROGRESS
+    )
+    seen = []
+
+    def execute(kind, parameters):
+        seen.append((kind, parameters))
+        return {"objects": []}
+
+    monkeypatch.setattr(dependencies, "execute", execute)
+    object_id, project_id = uuid4(), uuid4()
+    response = client.post(
+        "/templates/generate-new",
+        headers=headers(app, "manager"),
+        json={
+            "template_type": "work_progress",
+            "parameters": {
+                "search": "Объект",
+                "objects": [str(object_id)],
+                "projects": [str(project_id)],
+            },
+        },
+    )
+    assert response.status_code == 200
+    assert response.data == b"result"
+    assert seen == [
+        (
+            TemplateTypes.WORK_PROGRESS,
+            GenerationParameters(
+                search="Объект", objects=(object_id,), projects=(project_id,)
+            ),
+        )
+    ]
+    assert dependencies.reads == [TemplateTypes.WORK_PROGRESS]
+    command = dependencies.command
+    assert command is not None
+    assert command.url == "https://signed.test/file"
+    assert command.document_data == {"objects": []}
+    assert (command.is_pdf, command.is_horizontal) == (True, True)
+    assert command.filename == "source.pdf"

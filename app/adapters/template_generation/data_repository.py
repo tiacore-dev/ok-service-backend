@@ -1,13 +1,28 @@
 """Read printable snapshots while the ORM session is open; never expose ORM objects."""
 
+from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
 from marshmallow import ValidationError
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.adapters.statistics import (
+    ProjectMaterialStatistics,
+    merge_material_stats,
+    summarize_material_stats,
+)
 from app.database import db_globals
-from app.database.models import Leaves, Projects, ShiftReports, Users, Works
+from app.database.managers.projects_managers import ProjectsManager
+from app.database.models import (
+    Leaves,
+    Objects,
+    ObjectStatuses,
+    Projects,
+    ShiftReports,
+    Users,
+    Works,
+)
 from app.database.models.project_materials import ProjectMaterials
 from app.database.models.shift_report_details import ShiftReportDetails
 from app.database.models.shift_report_materials import ShiftReportMaterials
@@ -141,7 +156,12 @@ class MarshmallowDocumentDataSerializer:
         return printable_data
 
 
+@dataclass(slots=True)
 class SQLAlchemyDocumentDataRepository:
+    # The Work Progress screen reads material stats through the Redis cache;
+    # without it the same ProjectsManager calculation is read directly.
+    material_statistics: ProjectMaterialStatistics | None = None
+
     @staticmethod
     def _session():
         if db_globals.Session is None:
@@ -234,6 +254,110 @@ class SQLAlchemyDocumentDataRepository:
 
     def projects(self, ids: tuple[UUID, ...]) -> list[dict[str, Any]]:
         return self._references(Projects, "project_id", ids, ("project_id", "name"))
+
+    def objects(self, ids: tuple[UUID, ...]) -> list[dict[str, Any]]:
+        return self._references(
+            Objects, "object_id", ids, ("object_id", "name", "address")
+        )
+
+    def work_progress(self, parameters: GenerationParameters) -> dict[str, Any]:
+        """The whole GET /objects/get-stat selection with per-object project stats."""
+        session = self._session()
+        try:
+            objects_query = (
+                session.query(Objects, ObjectStatuses.name)
+                .outerjoin(
+                    ObjectStatuses, ObjectStatuses.object_status_id == Objects.status
+                )
+                .filter(Objects.deleted.is_(False))
+            )
+            if parameters.search:
+                objects_query = objects_query.filter(
+                    Objects.name.ilike(f"%{parameters.search}%")
+                )
+            if parameters.objects:
+                objects_query = objects_query.filter(
+                    Objects.object_id.in_(parameters.objects)
+                )
+            projects_query = session.query(Projects).filter(Projects.deleted.is_(False))
+            if parameters.projects:
+                projects_query = projects_query.filter(
+                    Projects.project_id.in_(parameters.projects)
+                )
+                objects_query = objects_query.filter(
+                    projects_query.filter(Projects.object == Objects.object_id).exists()
+                )
+            objects = objects_query.order_by(Objects.name, Objects.object_id).all()
+            projects = (
+                projects_query.filter(
+                    Projects.object.in_([obj.object_id for obj, _ in objects])
+                )
+                .order_by(Projects.created_at, Projects.project_id)
+                .all()
+            )
+            rows = [
+                (
+                    dict(
+                        fields_of(obj, "object_id", "name", "address", "status"),
+                        status_label=label,
+                    ),
+                    [
+                        dict(
+                            fields_of(project, "project_id", "name", "payroll_plan"),
+                            status=project.status.value,
+                            status_label=project.status.label,
+                        )
+                        for project in projects
+                        if project.object == obj.object_id
+                    ],
+                )
+                for obj, label in objects
+            ]
+        finally:
+            session.close()
+        manager = ProjectsManager()
+        material_source = self.material_statistics or manager
+        work_stats = manager.get_project_stats_many(
+            [project["project_id"] for _, items in rows for project in items]
+        )
+        total = {field: None for field in manager._stat_summary_fields()}
+        all_materials: dict[str, dict[str, Any]] = {}
+        result = []
+        for obj, items in rows:
+            object_materials: dict[str, dict[str, Any]] = {}
+            for project in items:
+                stats = work_stats.get(project["project_id"], {})
+                materials = material_source.get_project_material_stats(
+                    project["project_id"]
+                )
+                merge_material_stats(object_materials, materials)
+                project.update(
+                    stats=manager._summarize_project_stats(stats),
+                    material_totals=summarize_material_stats(materials),
+                    works=[dict(stats[key], work_id=key) for key in sorted(stats)],
+                    materials=[
+                        dict(materials[key], material_id=key)
+                        for key in sorted(materials)
+                    ],
+                )
+            summary = manager._summarize_stats_maps(
+                [work_stats.get(project["project_id"], {}) for project in items]
+            )
+            manager._merge_stats_summary(total, summary)
+            merge_material_stats(all_materials, object_materials)
+            result.append(
+                dict(
+                    obj,
+                    stats=summary,
+                    material_totals=summarize_material_stats(object_materials),
+                    projects=items,
+                )
+            )
+        return {
+            "total": total,
+            "material_totals": summarize_material_stats(all_materials),
+            "objects": result,
+        }
 
     def leaves(self, user: UUID, start: int, end: int) -> list[dict[str, Any]]:
         session = self._session()
