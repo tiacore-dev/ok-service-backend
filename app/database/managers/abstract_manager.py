@@ -344,7 +344,7 @@ class BaseDBManager(ABC):
             raise
 
     def filter_one_by_dict(self, **kwargs):
-        """Фильтрация записей с ожиданием одного результата, возвращаем словарь или None."""
+        """Фильтрация с ожиданием одного результата; возвращает словарь или None."""
         try:
             logger.debug(
                 "Filtering one record for dictionary: model=%s fields=%s",

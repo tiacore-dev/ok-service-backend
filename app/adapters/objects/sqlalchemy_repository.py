@@ -191,8 +191,8 @@ class SQLAlchemyObjectRepository(ObjectRepository):
                     material_stats, self._project_material_stats(project_id)
                 )
             material_by_object[object_id] = material_stats
-            for field, value in summarize_material_stats(material_stats).items():
-                total_summary[field] += value
+            for name, value in summarize_material_stats(material_stats).items():
+                total_summary[name] += value
         for item in objects:
             if not isinstance(item, dict):
                 continue

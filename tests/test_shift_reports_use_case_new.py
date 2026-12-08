@@ -90,6 +90,9 @@ class _FakeRepository:
     def create_shift_reports(self, commands, idempotency=None):
         return [self.create_shift_report(item).shift_report_id for item in commands]
 
+    def find_created_shift_reports(self, idempotency):
+        return None
+
     def list_shift_reports(self, **filters):
         self.listed_filters = filters
         return 1, [self.current]
