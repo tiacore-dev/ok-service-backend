@@ -45,7 +45,9 @@ class SQLAlchemyObjectRepository(ObjectRepository):
         for project in projects:
             if not isinstance(project, dict):
                 continue
-            material_stats = self._project_material_stats(UUID(str(project["project_id"])))
+            material_stats = self._project_material_stats(
+                UUID(str(project["project_id"]))
+            )
             project["material_stats"] = material_stats
             if detailed:
                 merge_material_stats(material_totals, material_stats)
@@ -111,6 +113,7 @@ class SQLAlchemyObjectRepository(ObjectRepository):
                 order_number=query.order_number,
                 created_by=query.created_by,
                 created_at=query.created_at,
+                project_leader_ids=query.project_leader_ids,
             )
         else:
             records = self.manager.get_all_filtered(
@@ -129,6 +132,7 @@ class SQLAlchemyObjectRepository(ObjectRepository):
                 order_number=query.order_number,
                 created_by=query.created_by,
                 created_at=query.created_at,
+                project_leader_ids=query.project_leader_ids,
             )
         return [object_dict_to_entity(record) for record in records]
 
@@ -183,16 +187,16 @@ class SQLAlchemyObjectRepository(ObjectRepository):
             for project_id in self.projects_manager.get_active_project_ids_by_object(
                 object_id
             ):
-                merge_material_stats(material_stats, self._project_material_stats(project_id))
+                merge_material_stats(
+                    material_stats, self._project_material_stats(project_id)
+                )
             material_by_object[object_id] = material_stats
             for field, value in summarize_material_stats(material_stats).items():
                 total_summary[field] += value
         for item in objects:
             if not isinstance(item, dict):
                 continue
-            material_stats = material_by_object.get(
-                UUID(str(item["object_id"])), {}
-            )
+            material_stats = material_by_object.get(UUID(str(item["object_id"])), {})
             item["material_totals"] = summarize_material_stats(material_stats)
         payload["material_totals"] = total_summary
         return payload

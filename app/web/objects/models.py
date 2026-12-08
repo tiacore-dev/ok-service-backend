@@ -359,3 +359,13 @@ object_filter_parser.add_argument(
 object_filter_parser.add_argument(
     "created_at", type=int, required=False, help="Filter by Unix epoch milliseconds"
 )
+object_filter_parser.add_argument(
+    "project_leader_ids",
+    type=str,
+    action="append",
+    required=False,
+    help=(
+        "Filter by project leader IDs (OR): object has a non-deleted project "
+        "led by any of them"
+    ),
+)

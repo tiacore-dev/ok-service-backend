@@ -17,13 +17,13 @@ EXACT_MATCH_FIELDS = {"status", "role", "category"}
 
 
 class BaseDBManager(ABC):
-
     def __init__(self, session=None):
         """
         session: optional SQLAlchemy session to reuse (primarily for tests).
         When provided we will not manage commit/close lifecycle.
         """
         self._external_session = session
+
     @property
     @abstractmethod
     def model(self):
@@ -439,6 +439,7 @@ class BaseDBManager(ABC):
         limit: int | None = None,
         sort_by: str | None = "created_at",
         sort_order: str = "desc",
+        conditions: tuple[Any, ...] | None = None,
         **filters: Any,
     ):
         logger.debug(
@@ -447,7 +448,7 @@ class BaseDBManager(ABC):
         )
 
         with self.session_scope() as session:
-            query = session.query(self.model)
+            query = session.query(self.model).filter(*(conditions or ()))
 
             # Применяем фильтры
             for key, value in filters.items():
@@ -459,7 +460,9 @@ class BaseDBManager(ABC):
                         isinstance(value, str) and len(value) == 36 and "-" in value
                     ):
                         query = query.filter(column == value)
-                        normalized_value = value if isinstance(value, uuid.UUID) else UUID(value)
+                        normalized_value = (
+                            value if isinstance(value, uuid.UUID) else UUID(value)
+                        )
                         logger.debug(
                             f"Применяем точный UUID-фильтр: {key} = {normalized_value}",
                             extra={"login": "database"},
