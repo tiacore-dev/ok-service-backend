@@ -21,6 +21,20 @@
 | GET /notifications/admin/mailings/{mailing_id} | notifications-admin-mailings-view | JWT администратора |
 | GET /notifications/admin/mailings/{mailing_id}/recipients | notifications-admin-mailings-recipients | JWT администратора |
 
+## Автоматические уведомления о комментариях (OK-159)
+
+Новый комментарий смены или приёмки создаёт уведомление типа
+`shift_report.comment_created` или `acceptance.comment_created`. Отдельного
+маршрута нет; элемент истории получателя выглядит так:
+
+```json
+{"notification_id": "…", "notification_type": "shift_report.comment_created", "title": "Новый комментарий к смене", "text": "Иван Петров оставляет комментарий к смене №12.", "created_at": 1700000000000, "link": "/shifts/00000000-0000-4000-8000-000000000010", "related_entity_type": "shift_report", "related_entity_id": "00000000-0000-4000-8000-000000000010", "viewed": false, "viewed_at": null}
+```
+
+Для приёмки `link` — `/acceptances/{acceptance_id}`, `related_entity_type` —
+`acceptance`. Матрица получателей, транзакция и идемпотентность — в
+[модели данных](./notifications-data-model.md#комментарии-смен-и-приёмок-ok-159).
+
 ## Административная рассылка
 
 `POST /notifications/admin/bulk` принимает JSON:
