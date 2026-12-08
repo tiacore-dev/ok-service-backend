@@ -305,3 +305,171 @@ def test_leave_reasons_list(client, jwt_token):
         "day_off": "Отгул",
     }
     assert {item["reason_id"]: item["name"] for item in reasons} == expected
+
+
+# OK-155: delete contract. Hard delete = DELETE .../delete/hard, soft = PATCH .../delete/soft.
+def _auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_hard_delete_leave_removes_only_target_leave(
+    client, jwt_token, seed_leave, seed_user, seed_leader, db_session
+):
+    from app.database.models import Leaves
+    from app.database.models.leaves import AbsenceReason
+
+    other = Leaves(
+        leave_id=uuid4(),
+        user_id=UUID(seed_user["user_id"]),
+        responsible_id=UUID(seed_leader["user_id"]),
+        start_date=20240201,
+        end_date=20240205,
+        reason=AbsenceReason.VACATION,
+        created_by=UUID(seed_leader["user_id"]),
+        deleted=False,
+    )
+    other_id = other.leave_id
+    db_session.add(other)
+    db_session.commit()
+
+    response = client.delete(
+        f"/leaves/{seed_leave['leave_id']}/delete/hard", headers=_auth(jwt_token)
+    )
+
+    assert response.status_code == 200
+    assert response.json["leave_id"] == seed_leave["leave_id"]
+    db_session.expire_all()
+    assert db_session.get(Leaves, UUID(seed_leave["leave_id"])) is None
+    assert db_session.get(Leaves, other_id) is not None
+
+
+def test_hard_delete_leave_twice_returns_404(client, jwt_token, seed_leave):
+    url = f"/leaves/{seed_leave['leave_id']}/delete/hard"
+
+    assert client.delete(url, headers=_auth(jwt_token)).status_code == 200
+    second = client.delete(url, headers=_auth(jwt_token))
+
+    assert second.status_code == 404
+    assert second.json["msg"] == "Leave not found"
+
+
+def test_hard_delete_missing_leave_returns_404(client, jwt_token):
+    response = client.delete(f"/leaves/{uuid4()}/delete/hard", headers=_auth(jwt_token))
+
+    assert response.status_code == 404
+
+
+def test_hard_delete_leave_malformed_uuid_returns_400(client, jwt_token):
+    response = client.delete("/leaves/not-a-uuid/delete/hard", headers=_auth(jwt_token))
+
+    assert response.status_code == 400
+    assert response.json["msg"] == "Invalid UUID format"
+
+
+def test_hard_delete_leave_requires_auth(client, seed_leave, db_session):
+    from app.database.models import Leaves
+
+    response = client.delete(f"/leaves/{seed_leave['leave_id']}/delete/hard")
+
+    assert response.status_code == 401
+    assert db_session.get(Leaves, UUID(seed_leave["leave_id"])) is not None
+
+
+@pytest.mark.parametrize("token_fixture", ["jwt_token_user", "jwt_token_leader"])
+def test_hard_delete_leave_forbidden_for_non_admin(
+    client, request, token_fixture, seed_leave, db_session
+):
+    from app.database.models import Leaves
+
+    token = request.getfixturevalue(token_fixture)
+    response = client.delete(
+        f"/leaves/{seed_leave['leave_id']}/delete/hard", headers=_auth(token)
+    )
+
+    assert response.status_code == 403
+    db_session.expire_all()
+    assert db_session.get(Leaves, UUID(seed_leave["leave_id"])) is not None
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("delete", "delete/soft"), ("patch", "delete/hard")],
+)
+def test_leave_delete_wrong_method_returns_405(
+    client, jwt_token, seed_leave, method, path
+):
+    response = getattr(client, method)(
+        f"/leaves/{seed_leave['leave_id']}/{path}", headers=_auth(jwt_token)
+    )
+
+    assert response.status_code == 405
+
+
+@pytest.mark.parametrize("path", ["delete", ""])
+def test_leave_delete_unregistered_path_returns_404(
+    client, jwt_token, seed_leave, path
+):
+    response = client.delete(
+        f"/leaves/{seed_leave['leave_id']}/{path}".rstrip("/"), headers=_auth(jwt_token)
+    )
+
+    assert response.status_code == 404
+
+
+def test_soft_delete_leave_is_idempotent_and_keeps_record(
+    client, jwt_token, seed_leave, db_session
+):
+    from app.database.models import Leaves
+
+    url = f"/leaves/{seed_leave['leave_id']}/delete/soft"
+
+    assert client.patch(url, headers=_auth(jwt_token)).status_code == 200
+    assert client.patch(url, headers=_auth(jwt_token)).status_code == 200
+
+    db_session.expire_all()
+    saved = db_session.get(Leaves, UUID(seed_leave["leave_id"]))
+    assert saved is not None and saved.deleted is True
+
+
+def test_soft_delete_missing_leave_returns_404(client, jwt_token):
+    response = client.patch(f"/leaves/{uuid4()}/delete/soft", headers=_auth(jwt_token))
+
+    assert response.status_code == 404
+
+
+def test_hard_delete_leave_rolls_back_shift_unlink_on_failure(
+    client, jwt_token, seed_leave, seed_project, seed_leader, db_session, monkeypatch
+):
+    from sqlalchemy.orm import Session
+
+    from app.database.models import Leaves, ShiftReports
+
+    report = ShiftReports(
+        shift_report_id=uuid4(),
+        user=UUID(seed_leave["user"]),
+        date=20240103,
+        project=UUID(seed_project["project_id"]),
+        created_by=UUID(seed_leader["user_id"]),
+        signed=False,
+        deleted=True,
+        leave_id=UUID(seed_leave["leave_id"]),
+    )
+    report_id = report.shift_report_id
+    db_session.add(report)
+    db_session.commit()
+
+    def fail_delete(self, instance):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(Session, "delete", fail_delete)
+    response = client.delete(
+        f"/leaves/{seed_leave['leave_id']}/delete/hard", headers=_auth(jwt_token)
+    )
+    monkeypatch.undo()
+
+    assert response.status_code == 500
+    db_session.expire_all()
+    assert db_session.get(Leaves, UUID(seed_leave["leave_id"])) is not None
+    saved_report = db_session.get(ShiftReports, report_id)
+    assert str(saved_report.leave_id) == seed_leave["leave_id"]
+    assert saved_report.deleted is True
