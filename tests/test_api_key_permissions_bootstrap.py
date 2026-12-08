@@ -15,6 +15,10 @@ def test_api_key_permission_seed_has_unique_codes_and_descriptions():
     assert ("work-plans-list", "GET /work_plans/all") in API_KEY_PERMISSIONS
     assert ("projects-statuses", "GET /projects/statuses") in API_KEY_PERMISSIONS
     assert ("objects-statuses", "GET /objects/statuses") in API_KEY_PERMISSIONS
+    assert (
+        "notifications-admin-mailings-recipients",
+        "GET /notifications/admin/mailings/{mailing_id}/recipients",
+    ) in API_KEY_PERMISSIONS
 
 
 def test_bootstrap_adds_only_missing_permissions_and_is_idempotent(monkeypatch):

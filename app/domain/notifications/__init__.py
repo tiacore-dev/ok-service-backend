@@ -1,4 +1,11 @@
-from .entities import Notification, NotificationRecipient, NotificationView
+from .entities import (
+    MailingFilters,
+    MailingRecipient,
+    MailingSummary,
+    Notification,
+    NotificationRecipient,
+    NotificationView,
+)
 from .errors import (
     NotificationIdempotencyConflictError,
     NotificationQueryValidationError,
@@ -7,6 +14,9 @@ from .errors import (
 )
 
 __all__ = [
+    "MailingFilters",
+    "MailingRecipient",
+    "MailingSummary",
     "Notification",
     "NotificationIdempotencyConflictError",
     "NotificationQueryValidationError",

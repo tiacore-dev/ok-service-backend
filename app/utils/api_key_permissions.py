@@ -16,6 +16,12 @@ API_KEY_PERMISSIONS = (
     ("notifications-admin-list", "GET /notifications/admin/users/{user_id}"),
     ("notifications-admin-bulk", "POST /notifications/admin/bulk"),
     ("notifications-admin-push-list", "GET /notifications/admin/users/{user_id}/push/subscriptions"),
+    ("notifications-admin-mailings-list", "GET /notifications/admin/mailings"),
+    ("notifications-admin-mailings-view", "GET /notifications/admin/mailings/{mailing_id}"),
+    (
+        "notifications-admin-mailings-recipients",
+        "GET /notifications/admin/mailings/{mailing_id}/recipients",
+    ),
     ("templates-create", "POST /templates/add"),
     ("templates-list", "GET /templates/all"),
     ("templates-types-list", "GET /templates/types/all"),

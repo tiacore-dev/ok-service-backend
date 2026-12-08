@@ -112,6 +112,8 @@ def test_admin_bulk_concurrent_retry_and_invalid_recipient(notification_db):
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(Notifications)) == 1
         assert session.scalar(select(func.count()).select_from(NotificationRecipients)) == 1
+        assert session.scalar(text("SELECT count(*) FROM notification_mailings")) == 1
+        assert session.scalar(select(Notifications.mailing_id)) is not None
     with factory.begin() as session:
         session.execute(update(Users).where(Users.user_id == recipient).values(is_active=False))
     with pytest.raises(BulkRecipientsError):
@@ -151,12 +153,14 @@ def test_admin_bulk_enqueues_and_worker_processes_with_fake_provider(notificatio
         assert connection.scalar(text('SELECT count(*) FROM notifications')) == 0
         assert connection.scalar(text('SELECT count(*) FROM notification_recipients')) == 0
         assert connection.scalar(text('SELECT count(*) FROM push_deliveries')) == 0
+        assert connection.scalar(text('SELECT count(*) FROM notification_mailings')) == 0
         connection.execute(text('DROP TRIGGER reject_bulk_delivery ON push_deliveries'))
     first = use_case.execute(actor, (recipient, actor), 'title', 'text', '/path', 'worker-test')
     use_case.execute(actor, (recipient, actor), 'title', 'text', '/path', 'worker-test')
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(PushDeliveries)) == 1
         assert session.scalar(select(func.count()).select_from(NotificationRecipients)) == 2
+        assert session.scalar(text('SELECT count(*) FROM notification_mailings')) == 1
 
     class Provider:
         calls = 0
@@ -423,3 +427,119 @@ def test_idempotency_migration_preserves_rows_and_enforces_unique_key():
         with engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         engine.dispose()
+
+
+def _mailing_users(factory, names):
+    ids = {name: uuid4() for name in names}
+    with factory.begin() as session:
+        session.add(Roles(role_id="admin", name="Admin"))
+        session.add_all([Users(user_id=uid, login=str(uid), password_hash="unused", name=name,
+                               role="admin", created_by=uid) for name, uid in ids.items()])
+    return ids
+
+
+def test_mailing_journal_counters_filters_and_pagination(notification_db):
+    from app.adapters.notifications.bulk_repository import BulkNotificationRepository
+    from app.adapters.notifications.mailing_repository import (
+        SQLAlchemyMailingJournalRepository,
+    )
+    from app.database.models.notifications import NotificationMailings
+    from app.domain.notifications import (
+        MailingFilters,
+        NotificationQueryValidationError,
+    )
+    from app.use_cases.notifications.bulk import BulkNotificationUseCase
+    from app.use_cases.notifications.mailings import MailingJournalUseCase
+
+    factory = sessionmaker(bind=notification_db)
+    ids = _mailing_users(factory, ["Admin", "Anna", "Boris", "Clara", "Outsider"])
+    actor, anna, boris, clara = ids["Admin"], ids["Anna"], ids["Boris"], ids["Clara"]
+    journal = MailingJournalUseCase(SQLAlchemyMailingJournalRepository())
+    assert journal.list(MailingFilters()) == []
+
+    def send(recipients, title, text, key):
+        repo = BulkNotificationRepository(actor)
+        result = BulkNotificationUseCase(repo).execute(actor, recipients, title, text, None, key)
+        return result, repo
+
+    first, first_repo = send((anna, boris, clara), "Payroll", "Salary is paid", "payroll")
+    [item] = journal.list(MailingFilters())
+    assert item.mailing_id == first_repo.mailing_id
+    assert (item.total_count, item.read_count, item.unread_count) == (3, 0, 3)
+    assert (item.author_id, item.author_name, item.notification_type) == (actor, "Admin", "admin.bulk")
+    with factory() as session:
+        assert session.scalar(select(Notifications.mailing_id).where(
+            Notifications.notification_id == first.notification_id)) == item.mailing_id
+
+    viewed = MarkNotificationViewedUseCase(SQLAlchemyNotificationRepository())
+    first_view = viewed.execute(first.notification_id, anna, uuid4())
+    viewed.execute(first.notification_id, boris, uuid4())
+    again = viewed.execute(first.notification_id, anna, uuid4())
+    assert first_view is not None and again is not None and again.viewed_at == first_view.viewed_at
+    expected = (3, 2, 1)
+    for filters in (MailingFilters(), MailingFilters(recipient_id=clara), MailingFilters(recipient_id=anna)):
+        [summary] = journal.list(filters)
+        assert (summary.total_count, summary.read_count, summary.unread_count) == expected
+    assert journal.list(MailingFilters(recipient_id=ids["Outsider"])) == []
+
+    recipients = journal.recipients(item.mailing_id)
+    assert recipients is not None
+    assert [(r.user_name, r.viewed) for r in recipients] == [("Anna", True), ("Boris", True), ("Clara", False)]
+    assert recipients[0].viewed_at == first_view.viewed_at
+    # Administrative inspection never marks anything read.
+    assert CountUnviewedNotificationsUseCase(SQLAlchemyNotificationRepository()).execute(clara) == 1
+    assert journal.recipients(uuid4()) is None and journal.get(uuid4()) is None
+    repository = SQLAlchemyMailingJournalRepository()
+    assert repository.mailing_exists(item.mailing_id) and not repository.mailing_exists(uuid4())
+
+    replay, replay_repo = send((clara, boris, anna), "Payroll", "Salary is paid", "payroll")
+    assert replay.notification_id == first.notification_id and replay_repo.was_replay
+    assert replay_repo.mailing_id == item.mailing_id
+    automatic = CreateNotificationUseCase(SQLAlchemyNotificationRepository()).execute(
+        CreateNotificationCommand("shift.completed:1", "shift.completed", "Auto", "Text", (anna,)))
+    with factory() as session:
+        assert session.scalar(select(Notifications.mailing_id).where(
+            Notifications.notification_id == automatic.notification_id)) is None
+        assert session.scalar(select(func.count()).select_from(NotificationMailings)) == 1
+
+    _, second_repo = send((anna,), "Holiday", "Office 100%_closed", "holiday")
+    assert second_repo.mailing_id is not None
+    with factory.begin() as session:
+        session.execute(update(NotificationMailings).where(
+            NotificationMailings.mailing_id == item.mailing_id).values(created_at=1000))
+        session.execute(update(NotificationMailings).where(
+            NotificationMailings.mailing_id == second_repo.mailing_id).values(created_at=2000))
+
+    def found(**kwargs):
+        return [m.mailing_id for m in journal.list(MailingFilters(**kwargs))]
+
+    assert found() == [second_repo.mailing_id, item.mailing_id]
+    assert found(search="HOLIDAY") == found(search="100%_") == [second_repo.mailing_id]
+    assert found(search="salary") == [item.mailing_id]
+    assert found(search="  ") == found()
+    assert found(search="0%c") == []  # LIKE wildcards are matched literally
+    assert found(date_from=1001) == [second_repo.mailing_id]
+    assert found(date_to=1000) == found(date_from=1000, date_to=1000) == [item.mailing_id]
+    assert found(search="o", recipient_id=boris, date_from=0, date_to=5000) == [item.mailing_id]
+    assert found(search="holiday", recipient_id=boris) == []
+    with pytest.raises(NotificationQueryValidationError):
+        journal.list(MailingFilters(date_from=2, date_to=1))
+    with pytest.raises(NotificationQueryValidationError):
+        journal.list(MailingFilters(), limit=101)
+
+    # Timestamp tie: mailing_id breaks it, pages neither repeat nor skip.
+    with factory.begin() as session:
+        session.execute(update(NotificationMailings).values(created_at=1000))
+    pages = [m.mailing_id for offset in (0, 1, 2) for m in journal.list(MailingFilters(), offset, 1)]
+    assert pages == sorted([item.mailing_id, second_repo.mailing_id], key=str, reverse=True)
+
+    statements = []
+    def listener(*args):
+        statements.append(args[2])
+
+    event.listen(notification_db, "before_cursor_execute", listener)
+    try:
+        assert len(journal.list(MailingFilters())) == 2
+    finally:
+        event.remove(notification_db, "before_cursor_execute", listener)
+    assert len(statements) == 1  # authors and counters come from the same query

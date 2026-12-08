@@ -140,3 +140,93 @@ def test_push_device_list_and_revoke(client, seed_admin, seed_user, jwt_token_us
     assert client.delete(f'/notifications/push/subscriptions/{subscription_id}', headers=auth).status_code == 204
     assert client.delete(f'/notifications/push/subscriptions/{subscription_id}', headers=auth).status_code == 204
     assert client.get('/notifications/push/subscriptions', headers=auth).json['items'][0]['active'] is False
+
+
+MAILING_FIELDS = {'mailing_id', 'notification_type', 'title', 'text', 'created_at', 'author_id',
+                  'author_name', 'total_count', 'read_count', 'unread_count'}
+
+
+def test_admin_mailing_journal_contract_and_access(client, db_session, seed_user, seed_admin, jwt_token_user, jwt_token_admin):
+    admin, user = headers(jwt_token_admin), headers(jwt_token_user)
+    assert client.get('/notifications/admin/mailings', headers=admin).json == {'items': [], 'offset': 0, 'limit': 50}
+    payload = {'recipient_user_ids': [seed_user['user_id'], seed_admin['user_id']],
+               'title': 'Payroll', 'text': 'Salary is paid', 'idempotency_key': 'journal'}
+    sent = client.post('/notifications/admin/bulk', json=payload, headers=admin)
+    assert sent.status_code == 201 and sent.json['mailing_id']
+    mailing_id = sent.json['mailing_id']
+    assert client.post('/notifications/admin/bulk', json=payload, headers=admin).json['mailing_id'] == mailing_id
+
+    for path in ('', f'/{mailing_id}', f'/{mailing_id}/recipients'):
+        assert client.get(f'/notifications/admin/mailings{path}', headers=user).status_code == 403
+        assert client.get(f'/notifications/admin/mailings{path}').status_code == 401
+
+    listed = client.get('/notifications/admin/mailings', headers=admin)
+    assert listed.status_code == 200 and len(listed.json['items']) == 1
+    item = listed.json['items'][0]
+    assert set(item) == MAILING_FIELDS
+    assert item['mailing_id'] == mailing_id and item['author_id'] == seed_admin['user_id']
+    assert (item['total_count'], item['read_count'], item['unread_count']) == (2, 0, 2)
+
+    client.set_cookie('browser_id', str(uuid4()))
+    assert client.post(f"/notifications/{sent.json['notification_id']}/view", headers=user).status_code == 200
+    detail = client.get(f'/notifications/admin/mailings/{mailing_id}', headers=admin)
+    assert detail.status_code == 200 and set(detail.json) == MAILING_FIELDS
+    assert (detail.json['total_count'], detail.json['read_count'], detail.json['unread_count']) == (2, 1, 1)
+    filtered = client.get(f"/notifications/admin/mailings?recipient_id={seed_admin['user_id']}&search=SALARY", headers=admin)
+    assert [(i['total_count'], i['read_count']) for i in filtered.json['items']] == [(2, 1)]
+
+    recipients = client.get(f'/notifications/admin/mailings/{mailing_id}/recipients?limit=10', headers=admin)
+    assert recipients.status_code == 200 and recipients.json['limit'] == 10
+    by_user = {r['user_id']: r for r in recipients.json['items']}
+    assert set(by_user) == {seed_user['user_id'], seed_admin['user_id']}
+    assert set(by_user[seed_user['user_id']]) == {'notification_id', 'user_id', 'user_name', 'viewed', 'viewed_at'}
+    assert by_user[seed_user['user_id']]['viewed'] is True and by_user[seed_admin['user_id']]['viewed'] is False
+    # Inspecting the journal never marks the administrator's own copy read.
+    assert client.get('/notifications/unread-count', headers=admin).json == {'count': 1}
+
+    for query in ('recipient_id=nope', 'date_from=5&date_to=4', 'date_from=-1', 'limit=0',
+                  'offset=-1', 'unknown=1', 'search=' + 'x' * 256):
+        assert client.get(f'/notifications/admin/mailings?{query}', headers=admin).status_code == 400, query
+    assert client.get(f'/notifications/admin/mailings/{mailing_id}/recipients?limit=101', headers=admin).status_code == 400
+    assert client.get(f'/notifications/admin/mailings/{uuid4()}', headers=admin).status_code == 404
+    assert client.get(f'/notifications/admin/mailings/{uuid4()}/recipients', headers=admin).status_code == 404
+    assert client.get('/notifications/admin/mailings/not-a-uuid', headers=admin).status_code == 404
+
+
+def test_admin_mailing_journal_api_key_needs_exact_permission(client, db_session, seed_user, jwt_token_user, jwt_token_admin):
+    set_api_key_permissions()
+    raw_key = 'mailings-key-test'
+    key = ApiKeys(name='mailings test', api_key_hashed=hash_api_key(raw_key), expires_at=None)
+    db_session.add(key)
+    db_session.commit()
+    path = '/notifications/admin/mailings'
+    assert client.get(path, headers={'API-Key': raw_key}).status_code == 401
+    assert client.get(path, headers=headers(jwt_token_admin, raw_key)).status_code == 403
+    permission = db_session.query(PermissionTypes).filter_by(code='notifications-admin-mailings-list').one()
+    db_session.add(KeyPermissionTypeRelations(api_key_id=key.api_key_id, permission_type_id=permission.permission_type_id))
+    db_session.commit()
+    assert client.get(path, headers=headers(jwt_token_user, raw_key)).status_code == 403
+    assert client.get(path, headers=headers(jwt_token_admin, raw_key)).status_code == 200
+    # The list permission does not cover detail or recipients.
+    assert client.get(f'{path}/{uuid4()}', headers=headers(jwt_token_admin, raw_key)).status_code == 403
+    assert client.get(f'{path}/{uuid4()}/recipients', headers=headers(jwt_token_admin, raw_key)).status_code == 403
+
+
+def test_mailing_journal_swagger():
+    from flask import Flask
+    from flask_restx import Api
+
+    from app.web.notifications.routes import notification_ns
+
+    app = Flask(__name__)
+    api = Api(app)
+    api.add_namespace(notification_ns)
+    spec = app.test_client().get('/swagger.json').get_json()
+    listing = spec['paths']['/notifications/admin/mailings']['get']
+    assert {p['name'] for p in listing['parameters']} == {'offset', 'limit', 'search', 'recipient_id', 'date_from', 'date_to'}
+    assert listing['responses']['200']['schema']['$ref'].endswith('NotificationMailingList')
+    assert spec['paths']['/notifications/admin/mailings/{mailing_id}']['get']['responses']['200']['schema']['$ref'].endswith('NotificationMailing')
+    recipients = spec['paths']['/notifications/admin/mailings/{mailing_id}/recipients']['get']
+    assert recipients['responses']['200']['schema']['$ref'].endswith('NotificationMailingRecipientList')
+    assert set(spec['definitions']['NotificationMailing']['properties']) == MAILING_FIELDS
+    assert 'browser_id' not in spec['definitions']['NotificationMailingRecipient']['properties']

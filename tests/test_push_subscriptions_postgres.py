@@ -70,7 +70,7 @@ def database(monkeypatch):
               title varchar(255) NOT NULL, text text NOT NULL, link text,
               related_entity_type varchar(100), related_entity_id varchar(100),
               created_at bigint NOT NULL, created_by uuid,
-              idempotency_key varchar(255) UNIQUE
+              idempotency_key varchar(255) UNIQUE, mailing_id uuid
             )
         """)
         )

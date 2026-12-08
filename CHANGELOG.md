@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+- OK-157: журнал административных рассылок. Новая таблица
+  `notification_mailings` и необязательная `notifications.mailing_id`.
+  `POST /notifications/admin/bulk` в той же транзакции создаёт одну рассылку на
+  операцию; повтор с тем же ключом и параллельный запрос не создают вторую,
+  сбой не оставляет «осиротевших» рассылок. Ответ дополнен полем `mailing_id`
+  (остальные поля и коды без изменений). Новые маршруты только для JWT
+  администратора: `GET /notifications/admin/mailings` (поиск `search` по
+  заголовку или тексту без учёта регистра, `recipient_id`, `date_from`/`date_to`
+  включительно в Unix ms, `offset`/`limit`), `GET .../mailings/{mailing_id}` и
+  `GET .../mailings/{mailing_id}/recipients`. Счётчики
+  `total_count`/`read_count`/`unread_count` считаются по
+  `notification_recipients` одним запросом на страницу (без N+1) и не зависят
+  от фильтра по получателю. Просмотр журнала не меняет состояние прочтения.
+  Права API-ключей `notifications-admin-mailings-list|view|recipients`
+  регистрируются, но никому не выдаются. Автоматические уведомления в журнал
+  не попадают. Тест `test_material_categories_migration_postgres` больше не
+  требует, чтобы OK-164 оставалась head.
+  **Миграция:** `20261210120000` создаёт таблицу, колонку, индексы, права и
+  переносит в журнал исторические рассылки `admin.bulk` с ключом
+  `admin-bulk:` (`mailing_id = notification_id`, автор из `created_by`);
+  остальные уведомления остаются без рассылки. Откат удаляет только журнал.
+  См. `docs/notification-api.md`.
+  `GET .../mailings/{mailing_id}/recipients` проверяет существование рассылки
+  лёгким запросом `mailing_exists` без подсчёта счётчиков (404 и пагинация без
+  изменений). Тест миграции дополнительно проверяет, что перенос истории не
+  меняет прочтения и push-доставки, а откат проходит, когда новые права уже
+  выданы API-ключу.
+
 - OK-164: иерархический каталог материалов. Новый namespace
   `/material_categories` (`add`, `all`, `{id}/view`, `{id}/edit`,
   `{id}/delete/soft`, `{id}/delete/hard`) по образцу `/work_categories`:

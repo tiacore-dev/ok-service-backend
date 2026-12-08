@@ -175,3 +175,32 @@ def test_read_use_cases_pass_current_user_and_validate_pagination():
         history.execute(user_id, offset=-1)
     with pytest.raises(NotificationQueryValidationError):
         unviewed.execute(user_id, limit=101)
+
+
+def test_mailing_recipients_checks_existence_without_aggregating_counters():
+    from app.use_cases.notifications.mailings import MailingJournalUseCase
+
+    class FakeMailingRepository:
+        def __init__(self, exists):
+            self.exists = exists
+            self.calls = []
+
+        def get_mailing(self, mailing_id):
+            raise AssertionError("recipients must not aggregate mailing counters")
+
+        def mailing_exists(self, mailing_id):
+            self.calls.append(("exists", mailing_id))
+            return self.exists
+
+        def list_recipients(self, mailing_id, offset, limit):
+            self.calls.append(("recipients", mailing_id, offset, limit))
+            return []
+
+    mailing_id = uuid4()
+    present = FakeMailingRepository(exists=True)
+    assert MailingJournalUseCase(present).recipients(mailing_id, 5, 10) == []
+    assert present.calls == [("exists", mailing_id), ("recipients", mailing_id, 5, 10)]
+
+    missing = FakeMailingRepository(exists=False)
+    assert MailingJournalUseCase(missing).recipients(mailing_id) is None
+    assert missing.calls == [("exists", mailing_id)]
