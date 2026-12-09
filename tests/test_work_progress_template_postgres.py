@@ -282,6 +282,7 @@ def test_project_hierarchy_statuses_payroll_and_separate_sections(progress_db):
         "presented_summ": 7,
         "accepted_quantity": 2,
         "accepted_summ": 7,
+        "shift_report_allowances_fixed_summ": None,  # OK-161: no allowances here
     }
     assert active["material_totals"] == {
         "project_material_quantity": 10,

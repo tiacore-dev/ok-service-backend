@@ -10,6 +10,7 @@ from app.domain.shift_reports import (
 )
 
 from .dto import (
+    ALLOWANCE_EDITOR_ROLES,
     SHORT_SHIFT_EDITOR_ROLES,
     ShiftReportActor,
     UpdateShiftReportCommand,
@@ -39,6 +40,12 @@ class UpdateShiftReportUseCase:
             raise ShiftReportForbiddenError(
                 "Only admin, manager, and project leader can enable short_shift"
             )
+        if command.allowances is not None:
+            if actor.role not in ALLOWANCE_EDITOR_ROLES:
+                raise ShiftReportForbiddenError(
+                    "Only admin, manager, and project leader can change allowances"
+                )
+            command = replace(command, allowances=tuple(sorted(set(command.allowances))))
         if actor.role == "user" and command.deleted is True:
             raise ShiftReportForbiddenError("User cannot delete shift report")
         if actor.role == "user" and current.user != actor.user_id:

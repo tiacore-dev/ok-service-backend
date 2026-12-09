@@ -13,6 +13,7 @@ from app.adapters.statistics import (
     summarize_material_stats,
 )
 from app.database import db_globals
+from app.database.managers.allowances_manager import AllowancesManager
 from app.database.managers.projects_managers import ProjectsManager
 from app.database.models import (
     Leaves,
@@ -93,6 +94,8 @@ def shift_data(model: Any) -> ShiftData:
         "updated_by",
         "shift_report_details_sum",
         "shift_report_details_summ_by_estimate",
+        "allowances",
+        "shift_report_allowances_fixed_sum",
     }
     registry = fields_of(
         model,
@@ -133,6 +136,10 @@ def shift_data(model: Any) -> ShiftData:
                 model.shift_report_materials,
                 key=lambda row: str(row.shift_report_material_id),
             )
+        ],
+        allowances=[
+            fields_of(row, "allowance_id", "name", "type", "value", "amount")
+            for row in model.shift_report_allowances
         ],
     )
 
@@ -201,6 +208,7 @@ class SQLAlchemyDocumentDataRepository:
                     selectinload(ShiftReports.shift_report_details).joinedload(
                         ShiftReportDetails.project_works
                     ),
+                    selectinload(ShiftReports.shift_report_allowances),
                     selectinload(ShiftReports.shift_report_materials)
                     .joinedload(ShiftReportMaterials.project_materials)
                     .joinedload(ProjectMaterials.materials),
@@ -317,9 +325,9 @@ class SQLAlchemyDocumentDataRepository:
             session.close()
         manager = ProjectsManager()
         material_source = self.material_statistics or manager
-        work_stats = manager.get_project_stats_many(
-            [project["project_id"] for _, items in rows for project in items]
-        )
+        project_ids = [project["project_id"] for _, items in rows for project in items]
+        work_stats = manager.get_project_stats_many(project_ids)
+        fixed = AllowancesManager().fixed_allowance_sums(project_ids)
         total = {field: None for field in manager._stat_summary_fields()}
         all_materials: dict[str, dict[str, Any]] = {}
         result = []
@@ -332,7 +340,9 @@ class SQLAlchemyDocumentDataRepository:
                 )
                 merge_material_stats(object_materials, materials)
                 project.update(
-                    stats=manager._summarize_project_stats(stats),
+                    stats=manager._summarize_project_stats(
+                        stats, fixed.get(project["project_id"])
+                    ),
                     material_totals=summarize_material_stats(materials),
                     works=[dict(stats[key], work_id=key) for key in sorted(stats)],
                     materials=[
@@ -341,7 +351,8 @@ class SQLAlchemyDocumentDataRepository:
                     ],
                 )
             summary = manager._summarize_stats_maps(
-                [work_stats.get(project["project_id"], {}) for project in items]
+                [work_stats.get(project["project_id"], {}) for project in items],
+                [fixed.get(project["project_id"]) for project in items],
             )
             manager._merge_stats_summary(total, summary)
             merge_material_stats(all_materials, object_materials)

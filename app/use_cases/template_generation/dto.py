@@ -53,3 +53,4 @@ class ShiftData:
     registry: dict[str, Any]
     details: list[dict[str, Any]]
     materials: list[dict[str, Any]]
+    allowances: list[dict[str, Any]] = field(default_factory=list)

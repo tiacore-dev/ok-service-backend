@@ -208,6 +208,23 @@ class ShiftReportMaterialPrintSchema(PrintSchema):
     )
 
 
+class ShiftReportAllowancePrintSchema(PrintSchema):
+    allowance_id = fields.UUID(
+        required=True,
+        metadata=meta("ID надбавки каталога", "00000000-0000-0000-0000-000000000007"),
+    )
+    name = fields.String(required=True, metadata=meta("Название при применении", "Ночная"))
+    type = fields.String(
+        required=True, metadata=meta("percentage — процент, fixed — сумма", "percentage")
+    )
+    value = fields.Float(required=True, metadata=meta("Ставка при применении", 25.0))
+    amount = fields.Float(
+        required=True,
+        allow_none=True,
+        metadata=meta("Фиксированная сумма к ФОТ смены; null для процентной", None),
+    )
+
+
 class ShiftReportRegistryPrintSchema(PrintSchema):
     shift_report_id = fields.UUID(
         required=True,
@@ -312,6 +329,19 @@ class ShiftReportRegistryPrintSchema(PrintSchema):
     )
     shift_report_details_summ_by_estimate = fields.Float(
         required=True, metadata=meta("Стоимость смены по спецификации", 375.625)
+    )
+    allowances = fields.List(
+        fields.Nested(ShiftReportAllowancePrintSchema),
+        required=True,
+        metadata=meta("Надбавки смены (снимки на момент применения)", []),
+    )
+    shift_report_allowances_fixed_sum = fields.Float(
+        required=True,
+        metadata=meta(
+            "Фиксированные надбавки к ФОТ смены (0 без деталей); "
+            "ФОТ смены = shift_report_details_sum + это поле",
+            0.0,
+        ),
     )
 
 
@@ -543,6 +573,14 @@ class WorkProgressStatsPrintSchema(PrintSchema):
     accepted_summ = _stat("Принято (документы подписаны), стоимость", None)
 
 
+class WorkProgressSummaryPrintSchema(WorkProgressStatsPrintSchema):
+    """Totals of a project, object or selection; per-work rows have no such field."""
+
+    shift_report_allowances_fixed_summ = _stat(
+        "Фиксированные надбавки к ФОТ (вне работ)", None
+    )
+
+
 class WorkProgressWorkPrintSchema(WorkProgressStatsPrintSchema):
     work_id = fields.UUID(
         required=True,
@@ -599,7 +637,7 @@ class WorkProgressProjectPrintSchema(ProjectPrintSchema):
         metadata=meta("Плановый ФОТ спецификации", 8000.0),
     )
     stats = fields.Nested(
-        WorkProgressStatsPrintSchema,
+        WorkProgressSummaryPrintSchema,
         required=True,
         metadata=meta("Итог работ спецификации", {}),
     )
@@ -630,7 +668,7 @@ class WorkProgressObjectPrintSchema(ObjectPrintSchema):
         metadata=meta("Статус объекта по-русски", "Действующий"),
     )
     stats = fields.Nested(
-        WorkProgressStatsPrintSchema,
+        WorkProgressSummaryPrintSchema,
         required=True,
         metadata=meta("Итог работ объекта", {}),
     )
@@ -653,7 +691,7 @@ class WorkProgressTemplateDataSchema(PrintSchema):
         metadata=meta("Параметры отчёта", {}),
     )
     total = fields.Nested(
-        WorkProgressStatsPrintSchema,
+        WorkProgressSummaryPrintSchema,
         required=True,
         metadata=meta("Итог работ по всем объектам выборки", {}),
     )

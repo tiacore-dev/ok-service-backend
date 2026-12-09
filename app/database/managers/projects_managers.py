@@ -11,6 +11,7 @@ from sqlalchemy.orm import joinedload
 
 # Предполагается, что BaseDBManager в другом файле
 from app.database.managers.abstract_manager import BaseDBManager
+from app.database.managers.allowances_manager import AllowancesManager
 from app.database.models import (
     Acceptances,
     Materials,
@@ -32,6 +33,8 @@ from app.domain.project_materials.policies import (
 from app.domain.projects import ProjectStatus, ProjectValidationError
 
 logger = logging.getLogger("ok_service")
+# OK-161: fixed allowances are paid once per shift, outside any work line.
+FIXED_ALLOWANCES_FIELD = "shift_report_allowances_fixed_summ"
 
 STATISTICS_TIMEZONE = ZoneInfo("Asia/Novosibirsk")
 
@@ -643,17 +646,21 @@ class ProjectsManager(BaseDBManager):
                 if objects
                 else []
             )
-            stats_by_project = self.get_project_stats_many(
-                [project_id for project_id, _ in projects]
-            )
+            project_ids = [project_id for project_id, _ in projects]
+            stats_by_project = self.get_project_stats_many(project_ids)
+            fixed = AllowancesManager().fixed_allowance_sums(project_ids)
             by_object = {object_id: [] for object_id, _ in objects}
+            fixed_by_object = {object_id: [] for object_id, _ in objects}
             for project_id, object_id in projects:
                 by_object[object_id].append(stats_by_project.get(project_id, {}))
+                fixed_by_object[object_id].append(fixed.get(project_id))
 
             items = []
             total = {field: None for field in self._stat_summary_fields()}
             for object_id, name in objects:
-                summary = self._summarize_stats_maps(by_object[object_id])
+                summary = self._summarize_stats_maps(
+                    by_object[object_id], fixed_by_object[object_id]
+                )
                 self._merge_stats_summary(total, summary)
                 items.append(
                     {"object_id": str(object_id), "name": name, "stats": summary}
@@ -944,12 +951,17 @@ class ProjectsManager(BaseDBManager):
         total = {}
         if not detailed:
             total = {field: None for field in self._stat_summary_fields()}
-        stats_by_project = self.get_project_stats_many(
-            [project_id for project_id, _ in projects]
-        )
+        project_ids = [project_id for project_id, _ in projects]
+        stats_by_project = self.get_project_stats_many(project_ids)
+        # Detailed stats are per work; shift-level fixed allowances have no work.
+        fixed = {} if detailed else AllowancesManager().fixed_allowance_sums(project_ids)
         for project_id, name in projects:
             stats = stats_by_project.get(project_id, {})
-            value = stats if detailed else self._summarize_project_stats(stats)
+            value = (
+                stats
+                if detailed
+                else self._summarize_project_stats(stats, fixed.get(project_id))
+            )
             project_stats.append(
                 {"project_id": str(project_id), "name": name, "stats": value}
             )
@@ -983,10 +995,12 @@ class ProjectsManager(BaseDBManager):
             "presented_summ",
             "accepted_quantity",
             "accepted_summ",
+            FIXED_ALLOWANCES_FIELD,
         )
 
     @classmethod
-    def _summarize_project_stats(cls, stats):
+    def _summarize_project_stats(cls, stats, fixed_allowances=None):
+        """Sum per-work stats; fixed allowances come per project (OK-161)."""
         fields = cls._stat_summary_fields()
         summary = {field: None for field in fields}
         for item in stats.values():
@@ -994,13 +1008,20 @@ class ProjectsManager(BaseDBManager):
                 value = item.get(field)
                 if value is not None:
                     summary[field] = (summary[field] or 0) + value
+        summary[FIXED_ALLOWANCES_FIELD] = fixed_allowances
         return summary
 
     @classmethod
-    def _summarize_stats_maps(cls, stats_maps):
+    def _summarize_stats_maps(cls, stats_maps, fixed_allowances=None):
         summary = {field: None for field in cls._stat_summary_fields()}
-        for stats in stats_maps:
-            cls._merge_stats_summary(summary, cls._summarize_project_stats(stats))
+        fixed = list(fixed_allowances) if fixed_allowances is not None else []
+        for index, stats in enumerate(stats_maps):
+            cls._merge_stats_summary(
+                summary,
+                cls._summarize_project_stats(
+                    stats, fixed[index] if index < len(fixed) else None
+                ),
+            )
         return summary
 
     @staticmethod

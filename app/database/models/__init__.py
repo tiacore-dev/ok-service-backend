@@ -1,3 +1,6 @@
+from .allowances import Allowances as Allowances
+from .allowances import ProjectAllowances as ProjectAllowances
+from .allowances import ShiftReportAllowances as ShiftReportAllowances
 from .api_keys import ApiKeys as ApiKeys
 from .templates import Templates as Templates
 from .attachments import Attachments as Attachments

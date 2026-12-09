@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -15,6 +16,7 @@ from app.adapters.report_comments.cleanup import (
 )
 from app.adapters.statistics import ProjectMaterialStatistics, ProjectWorkStatistics
 from app.database import db_globals
+from app.database.managers.allowances_manager import AllowancesManager
 from app.database.managers.projects_managers import ProjectsManager
 from app.database.managers.shift_reports_managers import (
     ShiftReportsDetailsManager,
@@ -109,6 +111,7 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
                 for item in (command.details or [])
             ],
             "places": list(command.places),
+            "allowances": list(command.allowances),
         }
         created = self.reports_manager.add_shift_report_with_details(
             payload, created_by=command.created_by or command.user
@@ -271,6 +274,7 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
             start_browser_id=command.start_browser_id,
             finish_browser_id=command.finish_browser_id,
             modified_browser_id=command.modified_browser_id,
+            allowances=command.allowances,
         )
         record = normalize_result(updated)
         if record is None:
@@ -330,6 +334,16 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
         return self.reports_manager.get_total_sum_by_estimate_for_shift_report(
             shift_report_id, include_unsigned=include_unsigned
         )
+
+    def get_shift_allowances(
+        self, shift_report_ids: Collection[UUID]
+    ) -> dict[UUID, list[dict]]:
+        return AllowancesManager().list_for_shifts(shift_report_ids)
+
+    def get_fixed_allowance_sums(
+        self, shift_report_ids: Collection[UUID]
+    ) -> dict[UUID, Decimal]:
+        return AllowancesManager().fixed_sums_for_shifts(shift_report_ids)
 
     def get_project_stats(self, project_id: UUID) -> dict:
         if self.statistics is None:

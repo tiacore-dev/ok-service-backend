@@ -29,6 +29,14 @@ def shift_report_idempotency(
         )
     scoped = sha256(f"{operation}\n{key.principal}\n{key.value}".encode()).hexdigest()
     request = json.dumps(
-        [asdict(command) for command in commands], default=str, sort_keys=True
+        [_fingerprint(command) for command in commands], default=str, sort_keys=True
     )
     return ShiftReportIdempotency(scoped, sha256(request.encode()).hexdigest())
+
+
+def _fingerprint(command: CreateShiftReportCommand) -> dict:
+    data = asdict(command)
+    # No allowances hashes as before OK-161: retries across the release still match.
+    if not data["allowances"]:
+        del data["allowances"]
+    return data

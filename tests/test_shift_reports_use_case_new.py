@@ -113,6 +113,12 @@ class _FakeRepository:
     def get_project_stats(self, project_id):
         return {}
 
+    def get_shift_allowances(self, shift_report_ids):
+        return {}
+
+    def get_fixed_allowance_sums(self, shift_report_ids):
+        return {}
+
     def get_shift_report_detail(self, shift_report_detail_id):
         return None
 

@@ -1,0 +1,127 @@
+"""Payroll allowances: catalog entity, errors and the one payroll formula."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+from uuid import UUID
+
+PERCENTAGE = "percentage"
+FIXED = "fixed"
+ALLOWANCE_TYPES = (PERCENTAGE, FIXED)
+
+CENT = Decimal("0.01")
+# Legacy night shift and extreme conditions flags: +25% each of the work price.
+LEGACY_PERCENT = Decimal(25)
+# allowances.value is numeric(18, 6); fixed amounts land in numeric(10, 2).
+MAX_VALUE = Decimal(1000000000000)
+MAX_FIXED = Decimal(100000000)
+
+
+class AllowanceError(Exception):
+    """Base error for allowance failures."""
+
+
+class AllowanceValidationError(AllowanceError):
+    """Allowance data violates an invariant."""
+
+
+class AllowanceNotFoundError(AllowanceError):
+    """Allowance or specification cannot be found."""
+
+
+class AllowanceConflictError(AllowanceError):
+    """Allowance name is already taken."""
+
+
+class AllowanceUnavailableError(AllowanceError):
+    """Selected allowances are archived, unknown or not available for the specification."""
+
+    code = "ALLOWANCE_UNAVAILABLE"
+
+    def __init__(self, allowance_ids: Iterable[UUID]) -> None:
+        self.allowance_ids = tuple(sorted(set(allowance_ids), key=str))
+        super().__init__(
+            "Allowances are archived or not available for the shift specification: "
+            + ", ".join(str(item) for item in self.allowance_ids)
+        )
+
+
+class LegacyModifierConflictError(AllowanceError):
+    """A shift cannot combine night_shift/extreme_conditions with allowances."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Allowances cannot be combined with night_shift or extreme_conditions "
+            "on the same shift report"
+        )
+
+
+def validate_allowance(type_: str, value: Decimal) -> None:
+    if type_ not in ALLOWANCE_TYPES:
+        raise AllowanceValidationError("Field 'type' must be 'percentage' or 'fixed'.")
+    if not value.is_finite() or abs(value) >= MAX_VALUE:
+        raise AllowanceValidationError("Field 'value' is out of range.")
+    if value.as_tuple().exponent < -6:  # type: ignore[operator]
+        raise AllowanceValidationError("Field 'value' allows at most 6 decimal places.")
+    if type_ == FIXED and (
+        abs(value) >= MAX_FIXED or value != value.quantize(CENT)
+    ):
+        raise AllowanceValidationError(
+            "A fixed allowance is money: at most 2 decimal places and below 100000000."
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Allowance:
+    allowance_id: UUID
+    name: str
+    type: str
+    value: Decimal
+    is_active: bool
+    created_by: UUID
+    created_at: int
+    updated_by: UUID | None = None
+    updated_at: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise AllowanceValidationError("Field 'name' must be a non-empty string.")
+        if len(self.name.strip()) > 255:
+            raise AllowanceValidationError("Field 'name' must be at most 255 characters.")
+        object.__setattr__(self, "name", self.name.strip())
+        validate_allowance(self.type, self.value)
+
+
+def legacy_percentages(night_shift: bool, extreme_conditions: bool) -> list[Decimal]:
+    return [LEGACY_PERCENT] * (int(bool(night_shift)) + int(bool(extreme_conditions)))
+
+
+def detail_payroll(
+    price: Decimal | None, quantity: Decimal | float, percentages: Iterable[Decimal]
+) -> Decimal:
+    """Payroll of one work line, rounded half up to kopecks.
+
+    Every percentage is taken from the same base price, so they add up and
+    never compound: 1000 with +25% and +20% is 1450. The expression keeps the
+    shape of the legacy formula, so legacy shifts get exactly the old amount.
+    """
+    price = price or Decimal(0)
+    unit = price + sum((price * percent / 100 for percent in percentages), Decimal(0))
+    return (unit * Decimal(quantity)).quantize(CENT, ROUND_HALF_UP)
+
+
+def fixed_amount(value: Decimal) -> Decimal:
+    """Money a fixed allowance adds once to the shift payroll."""
+    return value.quantize(CENT, ROUND_HALF_UP)
+
+
+def shift_fixed_total(amounts: Iterable[Decimal | None], has_details: bool) -> Decimal:
+    """Fixed allowances count only for a shift with work lines (as in Plan Tuner).
+
+    Statistics mirror this rule in SQL: see ``fixed_allowance_sums``.
+    """
+    if not has_details:
+        return Decimal(0)
+    return sum((amount for amount in amounts if amount is not None), Decimal(0))

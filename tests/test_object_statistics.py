@@ -39,6 +39,7 @@ def test_project_stats_summary_preserves_null_acceptance_values():
         "presented_summ": None,
         "accepted_quantity": None,
         "accepted_summ": None,
+        "shift_report_allowances_fixed_summ": None,
     }
 
 

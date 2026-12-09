@@ -17,6 +17,10 @@ SHORT_SHIFT_EDITOR_ROLES = frozenset({"admin", "manager", "project-leader"})
 SHIFT_REPORT_SIGNER_ROLES = frozenset({"admin", "project-leader", "manager"})
 
 
+# OK-161: same roles as short_shift; a plain user never changes payroll allowances.
+ALLOWANCE_EDITOR_ROLES = SHORT_SHIFT_EDITOR_ROLES
+
+
 @dataclass(frozen=True, slots=True)
 class CreateShiftReportDetailCommand:
     project_work: UUID | None
@@ -45,6 +49,7 @@ class CreateShiftReportCommand:
     details: list[CreateShiftReportDetailCommand] | None = None
     created_by: UUID | None = None
     places: tuple[UUID, ...] = ()
+    allowances: tuple[UUID, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +124,8 @@ class UpdateShiftReportCommand:
     start_browser_id: UUID | None = None
     finish_browser_id: UUID | None = None
     modified_browser_id: UUID | None = None
+    # None keeps the saved selection; a tuple replaces it ([] removes all).
+    allowances: tuple[UUID, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

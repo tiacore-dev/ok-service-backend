@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.domain.allowances import shift_fixed_total
 from app.domain.template_generation.period import validate_report_period_end
 from app.domain.templates import TemplateTypes
 
@@ -55,6 +56,10 @@ def printable_shift(
             if row["summ_by_estimate"] is not None
         ),
         ZERO,
+    )
+    result["allowances"] = source.allowances
+    result["shift_report_allowances_fixed_sum"] = shift_fixed_total(
+        (row["amount"] for row in source.allowances), bool(rows)
     )
     if details:
         result["shift_report_details"] = rows

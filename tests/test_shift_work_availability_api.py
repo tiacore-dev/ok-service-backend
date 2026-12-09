@@ -387,11 +387,14 @@ def test_manager_rejects_quantity_change_for_unavailable_price(
 def test_condition_recalculation_keeps_historical_accrual(
     db_session, historical_detail, shift, performer
 ):
-    from app.database.managers.shift_reports_managers import ShiftReportsDetailsManager
+    from app.database.managers.shift_reports_managers import ShiftReportsManager
     from app.database.models import ShiftReportDetails
 
-    ShiftReportsDetailsManager().recalculate_by_conditions(
-        shift, extreme_conditions=True, night_shift=True, user=performer["user_id"]
+    ShiftReportsManager().update_shift_report(
+        UUID(shift),
+        extreme_conditions=True,
+        night_shift=True,
+        updated_by=UUID(performer["user_id"]),
     )
     db_session.expire_all()
     assert db_session.get(ShiftReportDetails, historical_detail).summ == Decimal("105.00")

@@ -170,6 +170,7 @@ def test_modified_browser_id_from_model_reaches_printable_data(kind, browser_id)
         ),
         signed_by_user=None, updated_by_user=None,
         shift_report_details=[], shift_report_materials=[],
+        shift_report_allowances=[],
     )
     repo.reports = [shift_data(model)]
     assert repo.reports[0].registry["modified_browser_id"] == browser_id

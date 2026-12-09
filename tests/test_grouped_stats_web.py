@@ -34,6 +34,8 @@ WORK = {
     "accepted_quantity": 0,
     "accepted_summ": 0,
 }
+# Summaries (not per-work rows) also carry the OK-161 fixed allowance total.
+SUMMARY = {**WORK, "shift_report_allowances_fixed_summ": None}
 MATERIAL = {
     "project_material_quantity": 20.5,
     "project_material_summ": 205,
@@ -75,7 +77,7 @@ def grouped_payload(detailed):
     work_id, material_id = str(uuid4()), str(uuid4())
     work = {**WORK, "project_work_name": "Работа"}
     material = {**MATERIAL, "material_name": "Материал"}
-    work_stats = {work_id: work} if detailed else dict(WORK)
+    work_stats = {work_id: work} if detailed else dict(SUMMARY)
     return {
         "total": copy.deepcopy(work_stats),
         "material_totals": {material_id: material} if detailed else dict(MATERIAL),
@@ -149,9 +151,9 @@ def test_summary_without_projects_keeps_empty_total(grouped_web, kind):
 def test_objects_collection_stays_flat_and_preserves_totals(grouped_web):
     _, client, repo, _, _, headers = grouped_web
     expected = {
-        "total": dict(WORK), "material_totals": dict(MATERIAL), "total_count": 3,
+        "total": dict(SUMMARY), "material_totals": dict(MATERIAL), "total_count": 3,
         "objects": [{
-            "object_id": str(uuid4()), "name": "Объект", "stats": dict(WORK),
+            "object_id": str(uuid4()), "name": "Объект", "stats": dict(SUMMARY),
             "material_totals": dict(MATERIAL),
         }],
     }
@@ -267,7 +269,7 @@ def test_real_aggregation_survives_serialization(monkeypatch, kind, detailed):
     assert isinstance(stats, dict)
     doubled_work = {
         field: value * 2 if isinstance(value, (int, float)) else value
-        for field, value in (work if detailed else WORK).items()
+        for field, value in (work if detailed else SUMMARY).items()
     }
     doubled_material = {
         field: value * 2 if isinstance(value, (int, float)) else value
@@ -351,7 +353,7 @@ def test_objects_collection_rejects_invalid_pagination(grouped_web, query):
 def test_objects_collection_can_be_empty(grouped_web):
     _, client, repository, _, _, headers = grouped_web
     expected = {
-        "total": dict.fromkeys(WORK), "material_totals": dict.fromkeys(MATERIAL, 0),
+        "total": dict.fromkeys(SUMMARY), "material_totals": dict.fromkeys(MATERIAL, 0),
         "objects": [], "total_count": 0,
     }
     repository.get_all_objects_stats.return_value = expected

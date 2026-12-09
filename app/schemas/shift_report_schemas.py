@@ -83,6 +83,8 @@ class ShiftReportCreateSchema(Schema):
 
     # Omitted and [] both mean no places; null is rejected like other lists.
     places = fields.List(fields.UUID(), required=False)
+    # OK-161: catalog allowances; duplicates are ignored.
+    allowances = fields.List(fields.UUID(), required=False)
 
     @validates("date")
     def validate_date(self, value):
@@ -149,6 +151,8 @@ class ShiftReportEditSchema(Schema):
     short_shift = fields.Boolean(required=False)
     deleted = fields.Boolean(required=False, allow_none=True)
     comment = fields.String(required=False, allow_none=True)
+    # Omitted keeps the saved allowances; a list replaces them, [] removes all.
+    allowances = fields.List(fields.UUID(), required=False)
 
     @validates_schema
     def validate_date_range(self, data, **kwargs):

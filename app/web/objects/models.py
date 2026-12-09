@@ -105,6 +105,13 @@ work_stats_summary_model = Model(
         "presented_summ": fields.Float(allow_null=True),
         "accepted_quantity": fields.Float(allow_null=True),
         "accepted_summ": fields.Float(allow_null=True),
+        "shift_report_allowances_fixed_summ": fields.Float(
+            allow_null=True,
+            description=(
+                "OK-161: fixed allowances of signed shifts with work lines, paid once per "
+                "shift outside any work. Payroll = shift_report_details_summ + this."
+            ),
+        ),
     },
 )
 material_stats_summary_model = Model(
@@ -126,7 +133,12 @@ material_stats_item_model = Model(
 work_stats_item_model = Model(
     "WorkStatsItem",
     {
-        **work_stats_summary_model,
+        **{
+            # Per-work rows: fixed allowances belong to shifts, not to works.
+            name: field
+            for name, field in work_stats_summary_model.items()
+            if name != "shift_report_allowances_fixed_summ"
+        },
         "project_work_name": fields.String(allow_null=True),
     },
 )

@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased, joinedload
 from sqlalchemy.sql import func
 
 from app.database.managers.abstract_manager import BaseDBManager
+from app.database.managers.allowances_manager import AllowancesManager
 from app.database.managers.project_material_matching import find_project_material_id, validate_shift_material_record
 from app.database.models import (
     Leaves,
@@ -24,6 +25,10 @@ from app.database.models import (
     ShiftPlaceRelations,
 )
 from app.database.time_utils import utc_epoch_milliseconds
+from app.domain.allowances import (
+    LegacyModifierConflictError,
+    detail_payroll,
+)
 from app.domain.shift_report_materials import ShiftReportMaterialValidationError
 from app.domain.shift_reports import (
     ShiftReportConflictError,
@@ -80,19 +85,23 @@ class ShiftManager(BaseDBManager):
         if leave_conflict:
             raise ShiftReportConflictError(message)
 
-    def count_summ(self, work_id, shift_report_id, session=None):
-        """Подсчитывает сумму работы с учётом сменных условий"""
+    def count_summ(self, work_id, shift_report_id, quantity, session=None):
+        """Начисление по строке работ с учётом надбавок смены (OK-161)."""
         try:
             if session is None:
                 with self.session_scope() as session:
-                    return self._count_summ_internal(work_id, shift_report_id, session)
+                    return self._count_summ_internal(
+                        work_id, shift_report_id, quantity, session
+                    )
             else:
-                return self._count_summ_internal(work_id, shift_report_id, session)
+                return self._count_summ_internal(
+                    work_id, shift_report_id, quantity, session
+                )
         except Exception as e:
             logger.error(f"Ошибка при подсчете суммы: {e}", extra={"login": "database"})
             raise
 
-    def _count_summ_internal(self, work_id, shift_report_id, session):
+    def _count_summ_internal(self, work_id, shift_report_id, quantity, session):
         """Внутренний метод для подсчёта суммы, без открытия новой сессии"""
 
         shift_report_id = self._convert_to_uuid(shift_report_id)
@@ -131,18 +140,11 @@ class ShiftManager(BaseDBManager):
             )
             return Decimal(0)
 
-        price = work_price.price
-        summ = price or Decimal(0)  # Берём цену работы
-
-        if shift_report.extreme_conditions:
-            logger.debug("Extreme conditions")
-            summ += price * Decimal("0.25")
-
-        if shift_report.night_shift:
-            logger.debug("Night shift")
-            summ += price * Decimal("0.25")
-
-        return summ
+        return detail_payroll(
+            work_price.price,
+            quantity,
+            AllowancesManager.shift_percentages(session, shift_report),
+        )
 
 
 class ShiftReportsManager(ShiftManager):
@@ -371,6 +373,13 @@ class ShiftReportsManager(ShiftManager):
                 new_report = ShiftReports(**shift_report_data)
                 session.add(new_report)
                 session.flush()  # Генерирует shift_report_id без коммита
+                # Snapshots first: the details below are priced with them.
+                AllowancesManager.apply_to_shift(
+                    session,
+                    new_report,
+                    data.get("allowances") or (),
+                    shift_report_data["created_by"],
+                )
 
                 # 2. Создаем `shift_report_details`, если есть
                 if shift_report_details_data:
@@ -380,14 +389,12 @@ class ShiftReportsManager(ShiftManager):
                             shift_report=new_report.shift_report_id,
                             work=self._convert_to_uuid(detail["work"]),
                             quantity=detail["quantity"],
-                            summ=(
-                                self.count_summ(
-                                    self._convert_to_uuid(detail["work"]),
-                                    new_report.shift_report_id,
-                                    session,
-                                )
-                            )
-                            * Decimal(detail["quantity"]),
+                            summ=self.count_summ(
+                                self._convert_to_uuid(detail["work"]),
+                                new_report.shift_report_id,
+                                detail["quantity"],
+                                session,
+                            ),
                             created_by=self._convert_to_uuid(created_by),
                             project_work=self._convert_to_uuid(detail["project_work"]),
                         )
@@ -431,6 +438,7 @@ class ShiftReportsManager(ShiftManager):
         try:
             with self.session_scope() as session:
                 leave_check_date = data.pop("leave_check_date", None)
+                allowance_ids = data.pop("allowances", None)
                 operation = data.pop("lifecycle_operation", None)
                 actor_role = data.pop("lifecycle_actor_role", None)
                 record = (
@@ -492,6 +500,7 @@ class ShiftReportsManager(ShiftManager):
                 data["updated_at"] = utc_epoch_milliseconds()
 
                 previous_project = record.project
+                previous_flags = (record.night_shift, record.extreme_conditions)
 
                 for field, value in data.items():
                     if value is not None:
@@ -512,6 +521,28 @@ class ShiftReportsManager(ShiftManager):
                     from app.adapters.shift_reports.lifecycle_notifications import notify_shift_event
                     notify_shift_event(session, record, "opened" if operation == "start" else "closed", data.get("updated_by"), uuid4())
                 session.flush()
+                moved = record.project != previous_project
+                # A move revalidates kept allowances against the destination specification.
+                allowances_changed = (
+                    allowance_ids is not None or moved
+                ) and AllowancesManager.replace_on_shift(
+                    session, record, allowance_ids, data["updated_by"], moved=moved
+                )
+                if (
+                    record.night_shift or record.extreme_conditions
+                ) and AllowancesManager.has_allowances(session, record.shift_report_id):
+                    raise LegacyModifierConflictError()
+                # Repriced in this transaction, so a rejected edit leaves pay untouched.
+                if allowances_changed or previous_flags != (
+                    record.night_shift,
+                    record.extreme_conditions,
+                ):
+                    ShiftReportsDetailsManager()._recalculate_details(
+                        session,
+                        record.shift_report_id,
+                        AllowancesManager.shift_percentages(session, record),
+                        record.user,
+                    )
                 return record.to_dict()
         except ShiftReportConflictError:
             raise
@@ -866,13 +897,14 @@ class ShiftReportsDetailsManager(ShiftManager):
                 summ = self.count_summ(
                     self._convert_to_uuid(data["work"]),
                     self._convert_to_uuid(data["shift_report"]),
+                    data["quantity"],
                     session,
                 )
                 new_record = ShiftReportDetails(
                     shift_report=self._convert_to_uuid(data["shift_report"]),
                     work=self._convert_to_uuid(data["work"]),
                     quantity=data["quantity"],
-                    summ=summ * Decimal(data["quantity"]),
+                    summ=summ,
                     created_by=self._convert_to_uuid(created_by),
                     project_work=self._convert_to_uuid(data["project_work"]),
                 )
@@ -892,9 +924,7 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             raise
 
-    def update_summ(
-        self, work_id, quantity, extreme_conditions, night_shift, session, user_id
-    ):
+    def update_summ(self, work_id, quantity, percentages, session, user_id):
         """Пересчитывает сумму для конкретной работы.
 
         Возвращает `None`, если цена для категории равна `-1` (работа
@@ -903,9 +933,7 @@ class ShiftReportsDetailsManager(ShiftManager):
         """
         logger.debug(
             f"[DEBUG] Входные данные: work_id={work_id}, quantity={quantity}, "
-            f"extreme_conditions={extreme_conditions}, night_shift={
-                night_shift
-            }, user_id={user_id}"
+            f"percentages={percentages}, user_id={user_id}"
         )
 
         # Преобразуем ID к UUID, если это строка
@@ -953,21 +981,7 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             return None
 
-        # Инициализируем сумму
-        summ = price or Decimal(0)
-        logger.debug(f"[DEBUG] Базовая сумма: {summ}")
-
-        # Применяем коэффициенты
-        if extreme_conditions:
-            logger.debug("[DEBUG] Extreme conditions применяются (увеличение на 25%)")
-            summ += price * Decimal("0.25")
-
-        if night_shift:
-            logger.debug("[DEBUG] Night shift применяется (увеличение на 25%)")
-            summ += price * Decimal("0.25")
-
-        # Итоговая сумма
-        total_summ = summ * Decimal(quantity)
+        total_summ = detail_payroll(price, quantity, percentages)
         logger.debug(
             f"[DEBUG] Итоговая сумма (с учетом количества {quantity}): {total_summ}"
         )
@@ -1028,8 +1042,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                 new_summ = self.update_summ(
                     detail.work,
                     detail.quantity,
-                    shift_report.extreme_conditions,
-                    shift_report.night_shift,
+                    AllowancesManager.shift_percentages(session, shift_report),
                     session,
                     shift_report.user,
                 )
@@ -1083,73 +1096,17 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             raise
 
-    def recalculate_by_conditions(
-        self, shift_report_id, extreme_conditions, night_shift, user
-    ):
-        """Пересчитывает сумму (summ) для всех записей
-        в ShiftReportDetails, если изменились условия"""
-
-        shift_report_id = self._convert_to_uuid(shift_report_id)
-        user = self._convert_to_uuid(user)
-
-        with self.session_scope() as session:
-            try:
-                logger.debug(
-                    f"[DEBUG] Начало пересчёта для shift_report_id={shift_report_id}, "
-                    f"extreme_conditions={extreme_conditions}, night_shift={
-                        night_shift
-                    }, user={user}"
-                )
-
-                details = (
-                    session.query(ShiftReportDetails)
-                    .filter(ShiftReportDetails.shift_report == shift_report_id)
-                    .all()
-                )
-
-                logger.debug(f"[DEBUG] Найдено {len(details)} записей для пересчёта")
-
-                if not details:
-                    logger.warning(
-                        f"[WARNING] Нет записей в ShiftReportDetails для shift_report_id={
-                            shift_report_id
-                        }"
-                    )
-                    return
-
-                for detail in details:
-                    logger.debug(
-                        f"[DEBUG] Пересчёт для detail_id={
-                            detail.shift_report_detail_id
-                        }, "
-                        f"work={detail.work}, quantity={detail.quantity}"
-                    )
-
-                    new_summ = self.update_summ(
-                        detail.work,
-                        detail.quantity,
-                        extreme_conditions,
-                        night_shift,
-                        session,
-                        user,
-                    )
-
-                    if new_summ is None:
-                        # Цена `-1`: сохранённое начисление не меняется
-                        continue
-                    logger.debug(
-                        f"[DEBUG] Новая сумма: {new_summ} (было {detail.summ})"
-                    )
-                    detail.summ = new_summ  # Обновляем сумму
-
-                session.commit()  # Фиксируем изменения
-                logger.info(f"[INFO] Обновлены суммы для ShiftReport {shift_report_id}")
-
-            except Exception as e:
-                logger.error(
-                    f"[ERROR] Ошибка при пересчете суммы для ShiftReport {
-                        shift_report_id
-                    }: {e}",
-                    extra={"login": "database"},
-                )
-                raise
+    def _recalculate_details(self, session, shift_report_id, percentages, user):
+        """Reprice every work line of the shift with the given percentages."""
+        details = (
+            session.query(ShiftReportDetails)
+            .filter(ShiftReportDetails.shift_report == shift_report_id)
+            .all()
+        )
+        for detail in details:
+            new_summ = self.update_summ(
+                detail.work, detail.quantity, percentages, session, user
+            )
+            if new_summ is not None:  # Цена `-1`: сохранённое начисление не меняется
+                detail.summ = new_summ
+        session.flush()

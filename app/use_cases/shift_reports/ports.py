@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
@@ -90,6 +91,14 @@ class ShiftReportRepository(ShiftReportBulkRepository, Protocol):
     ) -> int | float: ...
 
     def get_project_stats(self, project_id: UUID) -> dict: ...
+
+    def get_shift_allowances(
+        self, shift_report_ids: Collection[UUID]
+    ) -> dict[UUID, list[dict]]: ...
+
+    def get_fixed_allowance_sums(
+        self, shift_report_ids: Collection[UUID]
+    ) -> dict[UUID, Decimal]: ...
 
     def create_shift_report_detail(
         self, command: CreateShiftReportDetailPayload

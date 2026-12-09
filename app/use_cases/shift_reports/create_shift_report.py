@@ -9,6 +9,7 @@ from app.domain.shift_reports import (
 )
 
 from .dto import (
+    ALLOWANCE_EDITOR_ROLES,
     SHORT_SHIFT_EDITOR_ROLES,
     CreateShiftReportCommand,
     IdempotencyKey,
@@ -54,6 +55,10 @@ class CreateShiftReportUseCase:
             raise ShiftReportForbiddenError(
                 "Only admin, manager, and project leader can set short_shift"
             )
+        if command.allowances and actor.role not in ALLOWANCE_EDITOR_ROLES:
+            raise ShiftReportForbiddenError(
+                "Only admin, manager, and project leader can set allowances"
+            )
         if (
             command.date_start is not None
             and command.date_end is not None
@@ -62,7 +67,11 @@ class CreateShiftReportUseCase:
             raise ShiftReportValidationError(
                 "Shift report date_end must be greater than or equal to date_start."
             )
-        # Order of places has no meaning; sorting also makes retries hash equal.
+        # Order of places and allowances has no meaning; sorting also makes
+        # retries hash equal.
         return replace(
-            command, created_by=actor.user_id, places=tuple(sorted(set(command.places)))
+            command,
+            created_by=actor.user_id,
+            places=tuple(sorted(set(command.places))),
+            allowances=tuple(sorted(set(command.allowances))),
         )

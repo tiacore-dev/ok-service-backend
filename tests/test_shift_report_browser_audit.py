@@ -54,6 +54,8 @@ def browser_web(monkeypatch):
 
     repository.update_shift_report.side_effect = update
     repository.get_total_sum_by_shift_report.return_value = 0
+    repository.get_shift_allowances.return_value = {}
+    repository.get_fixed_allowance_sums.return_value = {}
     repository.get_total_sum_by_estimate_for_shift_report.return_value = 0
     monkeypatch.setattr(routes, "_repository", lambda: repository)
     places = Mock()

@@ -10,7 +10,7 @@ from flask_jwt_extended import get_jwt_identity as _get_jwt_identity
 from flask_restx import Namespace, Resource, fields
 from marshmallow import ValidationError
 from sqlalchemy.exc import IntegrityError
-from werkzeug.exceptions import Conflict
+from werkzeug.exceptions import Conflict, UnprocessableEntity
 
 from app.adapters.attachments import list_attachment_view_data
 from app.adapters.place_relations import SQLAlchemyPlaceRelationRepository
@@ -24,6 +24,11 @@ from app.adapters.statistics import (
     RedisProjectWorkStatistics,
 )
 from app.decorators import api_key_or_jwt_required
+from app.domain.allowances import (
+    AllowanceError,
+    AllowanceUnavailableError,
+    LegacyModifierConflictError,
+)
 from app.domain.shift_reports import (
     ShiftReportConflictError,
     ShiftReportForbiddenError,
@@ -46,7 +51,9 @@ from app.routes.models.shift_report_detail_models import (
     work_unavailable_error_model,
 )
 from app.routes.models.shift_report_models import (
+    allowance_unavailable_error_model,
     shift_report_all_response,
+    shift_report_allowance_model,
     shift_report_bulk_create_model,
     shift_report_bulk_msg_model,
     shift_report_create_model,
@@ -139,6 +146,10 @@ shift_report_ns.models[shift_report_attachment_view_model.name] = (
 shift_report_ns.models[shift_report_all_response.name] = shift_report_all_response
 shift_report_ns.models[shift_report_view_model.name] = shift_report_view_model
 shift_report_ns.models[work_unavailable_error_model.name] = work_unavailable_error_model
+shift_report_ns.models[shift_report_allowance_model.name] = shift_report_allowance_model
+shift_report_ns.models[allowance_unavailable_error_model.name] = (
+    allowance_unavailable_error_model
+)
 shift_report_details_ns.models[work_unavailable_error_model.name] = (
     work_unavailable_error_model
 )
@@ -189,6 +200,7 @@ class ShiftReportCreatePayload(TypedDict):
     short_shift: NotRequired[bool]
     comment: NotRequired[str | None]
     places: NotRequired[list[UUID]]
+    allowances: NotRequired[list[UUID]]
 
 
 class ShiftReportEditPayload(TypedDict, total=False):
@@ -209,6 +221,7 @@ class ShiftReportEditPayload(TypedDict, total=False):
     short_shift: bool
     deleted: bool
     comment: str | None
+    allowances: list[UUID]
 
 
 def get_jwt_identity():
@@ -325,6 +338,9 @@ IDEMPOTENCY_KEY_DOC = {
 WORK_UNAVAILABLE_RESPONSE_DOC = (
     "Work is unavailable for the shift performer category (price -1)"
 )
+ALLOWANCE_UNAVAILABLE_RESPONSE_DOC = (
+    "Allowance is archived, unknown or not available for the shift project"
+)
 
 
 def _abort_work_unavailable(error: ShiftReportWorkUnavailableError):
@@ -339,9 +355,40 @@ def _abort_work_unavailable(error: ShiftReportWorkUnavailableError):
     raise conflict from error
 
 
+def _abort_allowance_unavailable(error: AllowanceUnavailableError):
+    unprocessable = UnprocessableEntity()
+    unprocessable.data = {  # type: ignore[attr-defined]
+        "msg": str(error),
+        "code": error.code,
+        "allowance_ids": [str(item) for item in error.allowance_ids],
+    }
+    raise unprocessable from error
+
+
+def _with_allowances(payloads: list[dict[str, Any]], *, include_unsigned: bool) -> None:
+    """Add applied allowance snapshots and the fixed payroll part, in two queries."""
+    ids = [UUID(str(item["shift_report_id"])) for item in payloads]
+    repository = _repository()
+    allowances = repository.get_shift_allowances(ids)
+    fixed = repository.get_fixed_allowance_sums(ids)
+    for payload, shift_report_id in zip(payloads, ids):
+        payload["allowances"] = allowances.get(shift_report_id, [])
+        # Same rows as shift_report_details_sum: signed only unless include_unsigned.
+        counted = not payload.get("deleted") and (include_unsigned or payload.get("signed"))
+        payload["shift_report_allowances_fixed_sum"] = (
+            fixed.get(shift_report_id, 0) if counted else 0
+        )
+
+
 def _map_error(error: Exception):
     if isinstance(error, ShiftReportWorkUnavailableError):
         _abort_work_unavailable(error)
+    if isinstance(error, AllowanceUnavailableError):
+        _abort_allowance_unavailable(error)
+    if isinstance(error, LegacyModifierConflictError):
+        return {"msg": str(error)}, 409
+    if isinstance(error, AllowanceError):
+        return {"msg": str(error)}, 400
     if isinstance(error, PlaceRelationConflictError):
         return {"msg": str(error)}, 409
     if isinstance(error, ShiftReportNotFoundError):
@@ -391,6 +438,7 @@ def _create_command(data: dict[str, Any]) -> CreateShiftReportCommand:
         if details
         else None,
         places=tuple(data.get("places") or ()),
+        allowances=tuple(data.get("allowances") or ()),
     )
 
 
@@ -414,6 +462,9 @@ class ShiftReportAdd(Resource):
     @shift_report_ns.doc(params=IDEMPOTENCY_KEY_DOC)
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
+    )
+    @shift_report_ns.response(
+        422, ALLOWANCE_UNAVAILABLE_RESPONSE_DOC, allowance_unavailable_error_model
     )
     @shift_report_ns.marshal_with(shift_report_msg_model)
     def post(self):
@@ -448,6 +499,9 @@ class ShiftReportBulkAdd(Resource):
     @shift_report_ns.doc(params=IDEMPOTENCY_KEY_DOC)
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
+    )
+    @shift_report_ns.response(
+        422, ALLOWANCE_UNAVAILABLE_RESPONSE_DOC, allowance_unavailable_error_model
     )
     @shift_report_ns.response(200, "Success", shift_report_bulk_msg_model)
     def post(self):
@@ -513,6 +567,7 @@ class ShiftReportView(Resource):
                     report.shift_report_id
                 )
             )
+            _with_allowances([response], include_unsigned=False)
             return {
                 "msg": "Shift report found successfully",
                 "shift_report": response,
@@ -699,6 +754,9 @@ class ShiftReportSign(Resource):
 class ShiftReportEdit(Resource):
     @api_key_or_jwt_required
     @shift_report_ns.expect(shift_report_edit_model, validate=False)
+    @shift_report_ns.response(
+        422, ALLOWANCE_UNAVAILABLE_RESPONSE_DOC, allowance_unavailable_error_model
+    )
     @shift_report_ns.marshal_with(shift_report_msg_model)
     def patch(self, report_id):
         current_user = _get_current_user()
@@ -738,6 +796,9 @@ class ShiftReportEdit(Resource):
                     short_shift=get_optional_bool(data, "short_shift"),
                     deleted=get_optional_bool(data, "deleted"),
                     comment=get_optional_str(data, "comment"),
+                    allowances=(
+                        tuple(data["allowances"]) if "allowances" in data else None
+                    ),
                 ),
                 _actor(current_user),
             )
@@ -808,6 +869,7 @@ class ShiftReportAll(Resource):
                     )
                 )
                 response_reports.append(payload)
+            _with_allowances(response_reports, include_unsigned=True)
             return {
                 "msg": "Shift reports found successfully",
                 "shift_reports": response_reports,
