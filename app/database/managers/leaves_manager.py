@@ -148,9 +148,11 @@ class LeavesManager(BaseDBManager):
                 if value is not None:
                     setattr(leave, field, value)
             session.flush()
-            self._cancel_unstarted_shifts(
-                session, leave.user_id, leave.start_date, leave.end_date, leave.leave_id
-            )
+            # Soft-deleted leave (incl. edits/repeat deletes) cancels nothing; cancelled shifts stay cancelled.
+            if not leave.deleted:
+                self._cancel_unstarted_shifts(
+                    session, leave.user_id, leave.start_date, leave.end_date, leave.leave_id
+                )
             return leave.to_dict()
 
     def delete_leave(self, leave_id):

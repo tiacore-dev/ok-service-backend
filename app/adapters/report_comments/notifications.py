@@ -10,15 +10,9 @@ from app.use_cases.notifications import (
 )
 
 
-def comment_recipient_candidates(kind, author_role, employee_id, leader_id):
-    """Documented matrix; other roles (e.g. manager on shifts) notify nobody."""
-    if kind == "acceptance":
-        return (leader_id,)
-    return {
-        "user": (leader_id,),
-        "project-leader": (employee_id,),
-        "admin": (employee_id, leader_id),
-    }.get(author_role, ())
+def comment_recipient_candidates(kind, employee_id, leader_id):
+    """Participants by relation to the entity, never by the author's global role."""
+    return (leader_id,) if kind == "acceptance" else (employee_id, leader_id)
 
 
 def notify_comment_created(session, kind, parent, comment_id, actor, can_access):
@@ -26,7 +20,6 @@ def notify_comment_created(session, kind, parent, comment_id, actor, can_access)
     project = session.get(Projects, project_id)
     candidates = comment_recipient_candidates(
         kind,
-        actor.role,
         parent.user if kind == "shift" else None,
         project.project_leader,
     )

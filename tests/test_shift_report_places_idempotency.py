@@ -712,3 +712,94 @@ def test_shift_creation_waits_for_concurrent_unlink_then_is_409(
     assert response.status_code == 409, response.json
     assert places[0] in response.json["msg"]
     assert _counts(db_session) == (0, 0, 0)
+
+
+# --- deleted specification (OK-156 follow-up) ----------------------------------
+
+
+def _soft_delete_project(db_session, project_id):
+    from app.database.models import Projects
+
+    project = db_session.get(Projects, UUID(project_id))
+    project.deleted = True  # status stays in_progress
+    db_session.commit()
+    assert project.status.value == "in_progress"
+
+
+@pytest.mark.parametrize("url", ["/shift_reports/add", "/shift_reports/add-bulk"])
+def test_deleted_in_progress_project_rejects_creation_without_side_effects(
+    client, jwt_token_admin, payload, db_session, url
+):
+    from app.database.models import ShiftReportAllowances, ShiftReportDetails
+
+    _soft_delete_project(db_session, payload["project"])
+    body = _single(payload) if url.endswith("/add") else payload
+    response = post(client, jwt_token_admin, body, key="k1", url=url)
+    assert response.status_code == 409, response.json
+    assert "deleted project" in response.json["msg"]
+    assert _counts(db_session) == (0, 0, 0)
+    assert db_session.query(ShiftReportDetails).count() == 0
+    assert db_session.query(ShiftReportAllowances).count() == 0
+
+
+@pytest.mark.parametrize("url", ["/shift_reports/add", "/shift_reports/add-bulk"])
+def test_replay_succeeds_after_project_was_soft_deleted(
+    client, jwt_token_admin, payload, db_session, url
+):
+    body = _single(payload) if url.endswith("/add") else payload
+    first = post(client, jwt_token_admin, body, key="op-1", url=url)
+    assert first.status_code == 200, first.json
+    created = _counts(db_session)
+
+    _soft_delete_project(db_session, payload["project"])
+    assert post(client, jwt_token_admin, body, key="op-2", url=url).status_code == 409
+    replay = post(client, jwt_token_admin, body, key="op-1", url=url)
+    assert (replay.status_code, replay.json) == (200, first.json)
+    assert _counts(db_session) == created
+
+
+def test_shift_creation_waits_for_concurrent_project_delete_then_is_409(
+    client, jwt_token_admin, payload, db_session
+):
+    """Delete locks the specification first: creation waits, then sees deleted."""
+    engine = db_session.get_bind()
+    with engine.connect() as deleter:
+        transaction = deleter.begin()
+        deleter.execute(
+            text("UPDATE projects SET deleted = true WHERE project_id = :id"),
+            {"id": payload["project"]},
+        )
+        with ThreadPoolExecutor(1) as pool:
+            creation = pool.submit(post, client, jwt_token_admin, _single(payload), None, "/shift_reports/add")
+            _wait_for_lock_waiter(engine)
+            transaction.commit()
+            response = creation.result()
+    assert response.status_code == 409, response.json
+    assert _counts(db_session) == (0, 0, 0)
+
+
+def test_project_delete_waits_for_concurrent_shift_creation(
+    client, jwt_token_admin, payload, db_session, monkeypatch
+):
+    """Creation holds the specification lock: a concurrent soft delete must wait."""
+    original = ShiftReportsManager._lock_available_places
+    locked, release = threading.Event(), threading.Event()
+
+    def holding(self, session, project_id, place_ids):
+        result = original(self, session, project_id, place_ids)
+        locked.set()
+        release.wait(5)
+        return result
+
+    monkeypatch.setattr(ShiftReportsManager, "_lock_available_places", holding)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(post, client, jwt_token_admin, _single(payload), None, "/shift_reports/add")
+        assert locked.wait(5)
+        with pytest.raises(OperationalError, match="lock"), db_session.get_bind().begin() as connection:
+            connection.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            connection.execute(
+                text("UPDATE projects SET deleted = true WHERE project_id = :id"),
+                {"id": payload["project"]},
+            )
+        release.set()
+        assert future.result().status_code == 200

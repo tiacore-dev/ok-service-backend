@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from time import time
 from typing import Callable
 from uuid import UUID, uuid4
 
 from app.domain.leaves import Leave, LeaveConflictError
 
+from ..time_utils import utc_epoch_milliseconds
 from .dto import CreateLeaveCommand
 from .ports import LeaveRepository
 
@@ -14,7 +14,7 @@ from .ports import LeaveRepository
 @dataclass(slots=True)
 class CreateLeaveUseCase:
     repository: LeaveRepository
-    clock: Callable[[], int] = field(default=lambda: int(time()), repr=False)
+    clock: Callable[[], int] = field(default=utc_epoch_milliseconds, repr=False)
     id_factory: Callable[[], UUID] = field(default=uuid4, repr=False)
 
     def execute(self, command: CreateLeaveCommand) -> Leave:

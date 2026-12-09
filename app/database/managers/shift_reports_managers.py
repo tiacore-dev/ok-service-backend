@@ -346,6 +346,11 @@ class ShiftReportsManager(ShiftManager):
                     raise ShiftReportConflictError(
                         "Shift report can be created only for a project in progress"
                     )
+                # Soft delete keeps the status; checked under the row lock above.
+                if project.deleted:
+                    raise ShiftReportConflictError(
+                        "Shift report cannot be created for a deleted project"
+                    )
                 # FOR SHARE: a concurrent soft delete waits for this commit, or
                 # commits first and is seen here.
                 employee_deleted = (

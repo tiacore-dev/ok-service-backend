@@ -83,21 +83,13 @@ def shift(seed_shift_report, seed_project, seed_leader, db_session):
     return seed_shift_report
 
 
-def test_matrix_is_pure_and_limited_to_documented_roles():
+def test_candidates_are_relation_based_not_role_based():
     employee, leader = uuid4(), uuid4()
-    assert comment_recipient_candidates("shift", "user", employee, leader) == (leader,)
-    assert comment_recipient_candidates(
-        "shift", "project-leader", employee, leader
-    ) == (employee,)
-    assert comment_recipient_candidates("shift", "admin", employee, leader) == (
+    assert comment_recipient_candidates("shift", employee, leader) == (
         employee,
         leader,
     )
-    assert comment_recipient_candidates("shift", "manager", employee, leader) == ()
-    for role in ("user", "manager", "admin", "project-leader"):
-        assert comment_recipient_candidates("acceptance", role, None, leader) == (
-            leader,
-        )
+    assert comment_recipient_candidates("acceptance", None, leader) == (leader,)
 
 
 @pytest.mark.parametrize(
@@ -142,10 +134,54 @@ def test_shift_matrix_payload_and_signed_shift(
     assert "notification" not in str(comment)  # comment response shape unchanged
 
 
-def test_manager_can_comment_but_undocumented_role_notifies_nobody(db_session, shift):
+def test_manager_comment_notifies_employee_and_leader(
+    db_session, seed_user, seed_leader, shift
+):
     manager = _make_user(db_session, "manager")
     _comment("shift", shift["shift_report_id"], manager, "manager")
     assert db_session.query(ShiftReportComments).count() == 1
+    [notification] = _notifications(db_session)
+    assert _recipients(db_session, notification) == sorted(
+        [_uid(seed_user), _uid(seed_leader)]
+    )
+
+
+@pytest.mark.parametrize("employee_role", ["manager", "admin"])
+def test_employee_with_non_user_role_is_excluded_as_author(
+    db_session, seed_leader, shift, employee_role
+):
+    # Employee is found by shift_reports.user, whatever the global role.
+    employee = _make_user(db_session, employee_role)
+    db_session.get(ShiftReports, UUID(shift["shift_report_id"])).user = employee
+    db_session.commit()
+    _comment("shift", shift["shift_report_id"], employee, employee_role)
+    [notification] = _notifications(db_session)
+    assert _recipients(db_session, notification) == [_uid(seed_leader)]
+
+
+def test_project_leader_employee_who_leads_spec_is_one_participant(
+    db_session, seed_leader, seed_admin, seed_project, seed_shift_report
+):
+    # Employee with global role project-leader who also leads this specification.
+    _set_leader(db_session, seed_project["project_id"], _uid(seed_leader))
+    db_session.get(ShiftReports, UUID(seed_shift_report["shift_report_id"])).user = (
+        _uid(seed_leader)
+    )
+    db_session.commit()
+    shift_id = seed_shift_report["shift_report_id"]
+    _comment("shift", shift_id, _uid(seed_leader), "project-leader")
+    assert _notifications(db_session) == []
+    _comment("shift", shift_id, _uid(seed_admin), "admin")
+    [notification] = _notifications(db_session)
+    assert _recipients(db_session, notification) == [_uid(seed_leader)]
+
+
+def test_foreign_project_leader_cannot_comment_and_creates_nothing(db_session, shift):
+    # Existing permission: only the leader of this specification may comment.
+    other_leader = _make_user(db_session, "project-leader")
+    with pytest.raises(CommentError):
+        _comment("shift", shift["shift_report_id"], other_leader, "project-leader")
+    assert db_session.query(ShiftReportComments).count() == 0
     assert _notifications(db_session) == []
 
 

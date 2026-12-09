@@ -473,3 +473,120 @@ def test_hard_delete_leave_rolls_back_shift_unlink_on_failure(
     saved_report = db_session.get(ShiftReports, report_id)
     assert str(saved_report.leave_id) == seed_leave["leave_id"]
     assert saved_report.deleted is True
+
+
+def _unstarted_shift(db_session, user_id, project_id, created_by, date, **extra):
+    from app.database.models import ShiftReports
+
+    report = ShiftReports(
+        shift_report_id=uuid4(),
+        user=UUID(user_id),
+        date=date,
+        date_start=None,
+        date_end=None,
+        project=UUID(project_id),
+        created_by=UUID(created_by),
+        signed=False,
+        deleted=extra.pop("deleted", False),
+        **extra,
+    )
+    db_session.add(report)
+    db_session.commit()
+    return report.shift_report_id
+
+
+def _shift(db_session, report_id):
+    from app.database.models import ShiftReports
+
+    return (
+        db_session.query(ShiftReports)
+        .populate_existing()
+        .filter_by(shift_report_id=report_id)
+        .one()
+    )
+
+
+def test_soft_delete_does_not_cancel_shifts_even_when_repeated(
+    client, jwt_token, seed_leave, seed_project, seed_leader, db_session
+):
+    # OK-155: soft delete went through update_leave, which cancelled shifts in the period.
+    report_id = _unstarted_shift(
+        db_session, seed_leave["user"], seed_project["project_id"],
+        seed_leader["user_id"], 20240102,
+    )
+    url = f"/leaves/{seed_leave['leave_id']}/delete/soft"
+    assert client.patch(url, headers=_auth(jwt_token)).status_code == 200
+    assert client.patch(url, headers=_auth(jwt_token)).status_code == 200
+
+    saved = _shift(db_session, report_id)
+    assert saved.deleted is False and saved.leave_id is None
+
+
+def test_soft_delete_keeps_previously_cancelled_shifts_cancelled(
+    client, jwt_token, seed_leave, seed_project, seed_leader, db_session
+):
+    report_id = _unstarted_shift(
+        db_session, seed_leave["user"], seed_project["project_id"],
+        seed_leader["user_id"], 20240103,
+        deleted=True, leave_id=UUID(seed_leave["leave_id"]),
+    )
+    url = f"/leaves/{seed_leave['leave_id']}/delete/soft"
+    assert client.patch(url, headers=_auth(jwt_token)).status_code == 200
+
+    saved = _shift(db_session, report_id)
+    assert saved.deleted is True
+    assert str(saved.leave_id) == seed_leave["leave_id"]
+
+
+def test_edit_of_soft_deleted_leave_does_not_cancel_shifts(
+    client, jwt_token, seed_leave, seed_project, seed_leader, db_session
+):
+    url = f"/leaves/{seed_leave['leave_id']}"
+    assert client.patch(f"{url}/delete/soft", headers=_auth(jwt_token)).status_code == 200
+    report_id = _unstarted_shift(
+        db_session, seed_leave["user"], seed_project["project_id"],
+        seed_leader["user_id"], 20240106,
+    )
+    # Existing contract: editing a deleted leave is allowed; it stays deleted.
+    response = client.patch(
+        f"{url}/edit", json={"end_date": 20240106}, headers=_auth(jwt_token)
+    )
+    assert response.status_code == 200
+
+    saved = _shift(db_session, report_id)
+    assert saved.deleted is False and saved.leave_id is None
+
+
+def test_leave_audit_timestamps_are_milliseconds(
+    client, jwt_token, seed_user, seed_leader, db_session
+):
+    from app.database.models import Leaves
+
+    response = client.post(
+        "/leaves/add",
+        json={
+            "user": seed_user["user_id"],
+            "responsible": seed_leader["user_id"],
+            "start_date": 20240301,
+            "end_date": 20240302,
+            "reason": "vacation",
+        },
+        headers=_auth(jwt_token),
+    )
+    leave_id = response.json["leave_id"]
+    ms_floor = 10**12  # any ms value after Sep 2001; seconds stay below 10^11
+
+    def saved():
+        db_session.expire_all()
+        return db_session.get(Leaves, UUID(leave_id))
+
+    assert saved().created_at >= ms_floor
+    assert client.patch(
+        f"/leaves/{leave_id}/edit", json={"comment": "x"}, headers=_auth(jwt_token)
+    ).status_code == 200
+    edited_at = saved().updated_at
+    assert edited_at >= ms_floor
+    assert client.patch(
+        f"/leaves/{leave_id}/delete/soft", headers=_auth(jwt_token)
+    ).status_code == 200
+    assert saved().updated_at >= edited_at

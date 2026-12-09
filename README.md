@@ -33,6 +33,7 @@
 - [docs/jwt-lifecycle.md](./docs/jwt-lifecycle.md) - серверные JWT-сессии, refresh rotation и требования к клиентам.
 - [docs/api-keys.md](./docs/api-keys.md) - хранение API-ключей в виде хэшей, выпуск, аутентификация и миграция.
 
+- [docs/leaves.md](./docs/leaves.md) - отсутствия: миллисекунды в аудите, отмена неначатых смен и мягкое удаление (OK-155).
 - [docs/shift-standards.md](./docs/shift-standards.md) - поля стандарта смены, валидация, PATCH и миграция.
 - [docs/work-category-hierarchy.md](./docs/work-category-hierarchy.md) - иерархия категорий работ через `parent_id`, защита от циклов и миграция.
 - [docs/material-category-hierarchy.md](./docs/material-category-hierarchy.md) - дерево категорий материалов, назначение категории материалу, `category_path` в поиске, правила удаления, блокировки и права API-ключей.
