@@ -87,6 +87,7 @@ from .models import (
     project_material_stats_model,
     project_model,
     project_msg_model,
+    project_payroll_model,
     project_response,
     project_stats_model,
     project_stats_response,
@@ -109,6 +110,7 @@ project_ns.models[project_model.name] = project_model
 project_ns.models[project_view_model.name] = project_view_model
 project_ns.models[project_stats_model.name] = project_stats_model
 project_ns.models[project_material_stats_model.name] = project_material_stats_model
+project_ns.models[project_payroll_model.name] = project_payroll_model
 project_ns.models[project_stats_response.name] = project_stats_response
 project_ns.models[project_status_model.name] = project_status_model
 project_ns.models[project_status_item_model.name] = project_status_item_model

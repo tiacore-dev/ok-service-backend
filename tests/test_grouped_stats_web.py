@@ -34,8 +34,15 @@ WORK = {
     "accepted_quantity": 0,
     "accepted_summ": 0,
 }
-# Summaries (not per-work rows) also carry the OK-161 fixed allowance total.
-SUMMARY = {**WORK, "shift_report_allowances_fixed_summ": None}
+# Summaries (not per-work rows) also carry the shift-level payroll breakdown.
+SUMMARY = {
+    **WORK,
+    "shift_report_payroll_base_summ": None,
+    "shift_report_allowances_percentage_summ": None,
+    "shift_report_allowances_fixed_summ": None,
+    "shift_report_allowances_summ": None,
+    "shift_report_payroll_summ": None,
+}
 MATERIAL = {
     "project_material_quantity": 20.5,
     "project_material_summ": 205,

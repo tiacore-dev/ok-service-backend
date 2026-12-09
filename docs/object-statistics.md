@@ -45,6 +45,16 @@ Swagger описывает их через `additionalProperties` со ссыл�
 }
 ```
 
+## ФОТ уровня смены
+
+Сводные показатели (`get-stat` объекта и прораба, коллекция объектов) и ключ
+`payroll` в `GET /projects/{project_id}/get-stat` содержат
+`shift_report_payroll_base_summ`, `shift_report_allowances_percentage_summ`,
+`shift_report_allowances_fixed_summ`, `shift_report_allowances_summ`,
+`shift_report_payroll_summ` по согласованным неудалённым сменам. В словарях
+`work_id` этих полей нет: надбавки относятся к смене, не к работе.
+Подробно: [allowances.md](./allowances.md#статистика-и-шаблоны).
+
 ## Показатели
 
 Статистика проектного метода `GET /projects/{project_id}/get-stat` группируется
@@ -100,8 +110,13 @@ API-key запросов используются отдельные права 
 Для каждого проекта возвращаются:
 
 - `shift_report_details_quantity`;
-- `shift_report_details_summ`;
-- `shift_report_details_summ_by_estimate`.
+- `shift_report_details_summ` — база ФОТ: все строки работ смен;
+- `shift_report_details_summ_by_estimate`;
+- `shift_report_allowances_percentage_summ`, `shift_report_allowances_fixed_summ`,
+  `shift_report_allowances_summ` — надбавки уровня смены (только у смен со
+  строками работ), месяц — по `date` смены;
+- `shift_report_payroll_summ` = `shift_report_details_summ` +
+  `shift_report_allowances_summ`.
 
 В расчёт входят только детали сменных отчётов, для которых
 `shift_reports.deleted = false` и `shift_reports.signed = true`. Параметры
@@ -113,7 +128,7 @@ API-key запросов используются отдельные права 
 сменных отчётов. Ключ месяца имеет формат `YYYY-MM`, например `2025-01`.
 
 Помесячные словари возвращаются в `total`, `project_leaders[].stats` и
-`project_leaders[].projects[].stats`. Каждый месяц содержит все три показателя
+`project_leaders[].projects[].stats`. Каждый месяц содержит все показатели
 фактической статистики. Для диапазона с 01.01.2025 по 31.12.2025 в ответе будут
 все месяцы с `2025-01` по `2025-12`, включая месяцы с нулевыми значениями.
 

@@ -34,6 +34,7 @@ from app.domain.allowances import (
     LegacyModifierConflictError,
     fixed_amount,
     legacy_percentages,
+    percentage_amount,
     validate_allowance,
     validate_period,
 )
@@ -230,6 +231,7 @@ class AllowancesManager(BaseDBManager):
         created_by: UUID,
         automatic: Collection[UUID] = (),
     ) -> None:
+        base = AllowancesManager.base_payroll(session, cast(UUID, shift.shift_report_id))
         session.add_all(
             ShiftReportAllowances(
                 shift_report_id=shift.shift_report_id,
@@ -240,7 +242,7 @@ class AllowancesManager(BaseDBManager):
                 # value is NOT NULL numeric and type a CHECKed string: legacy Column typing.
                 amount=fixed_amount(cast(Decimal, row.value))
                 if cast(str, row.type) == FIXED
-                else None,
+                else percentage_amount(base, cast(Decimal, row.value)),
                 source=AUTOMATIC if row.allowance_id in automatic else MANUAL,
                 created_by=created_by,
             )
@@ -493,22 +495,40 @@ class AllowancesManager(BaseDBManager):
         )
 
     @staticmethod
-    def allowance_percentages(session, shift_report_id: UUID) -> list[Decimal]:
-        return list(
-            session.scalars(
-                select(ShiftReportAllowances.value).where(
-                    ShiftReportAllowances.shift_report_id == shift_report_id,
-                    ShiftReportAllowances.type == PERCENTAGE,
+    def base_payroll(session, shift_report_id: UUID) -> Decimal:
+        """Sum of the shift's work lines: the base of its percentage allowances."""
+        return Decimal(
+            session.scalar(
+                select(func.coalesce(func.sum(ShiftReportDetails.summ), 0)).where(
+                    ShiftReportDetails.shift_report == shift_report_id
                 )
             )
         )
 
+    @staticmethod
+    def shift_percentages(shift: ShiftReports) -> list[Decimal]:
+        """Percentages priced into every work line: legacy flags only."""
+        return legacy_percentages(bool(shift.night_shift), bool(shift.extreme_conditions))
+
     @classmethod
-    def shift_percentages(cls, session, shift: ShiftReports) -> list[Decimal]:
-        """Percentages that price every work line of the shift."""
-        return legacy_percentages(
-            bool(shift.night_shift), bool(shift.extreme_conditions)
-        ) + cls.allowance_percentages(session, cast(UUID, shift.shift_report_id))
+    def reprice_percentages(cls, session, shift_report_id: UUID) -> None:
+        """Recompute percentage amounts from the current base and the stored rates.
+
+        Call after any change of the shift's work lines, in the same
+        transaction and under the shift lock.
+        """
+        rows = session.scalars(
+            select(ShiftReportAllowances).where(
+                ShiftReportAllowances.shift_report_id == shift_report_id,
+                ShiftReportAllowances.type == PERCENTAGE,
+            )
+        ).all()
+        if not rows:
+            return
+        base = cls.base_payroll(session, shift_report_id)
+        for row in rows:
+            row.amount = percentage_amount(base, cast(Decimal, row.value))
+        session.flush()
 
     def list_for_shifts(
         self, shift_report_ids: Collection[UUID]
@@ -526,48 +546,88 @@ class AllowancesManager(BaseDBManager):
         return result
 
     @staticmethod
-    def _fixed_sums(session, group_by, *where) -> dict[UUID, Decimal]:
-        """Fixed allowance money of shifts that have work lines, by ``group_by``.
+    def _sums(session, keys, *where) -> dict[Any, dict[str, Decimal]]:
+        """Payroll parts of the selected shifts grouped by ``keys``.
 
-        SQL twin of ``shift_fixed_total``: every payroll total reads it here.
+        ``base`` = sum of work lines; ``percentage``/``fixed`` = snapshot
+        amounts of shifts that have work lines (SQL twin of
+        ``shift_allowance_sums``). Two separate aggregates, so neither the
+        lines nor the snapshots are multiplied by a join.
         """
-        rows = session.execute(
-            select(group_by, func.sum(ShiftReportAllowances.amount))
+        result: dict[Any, dict[str, Decimal]] = {}
+
+        def part(row) -> dict[str, Decimal]:
+            key = row[0] if len(keys) == 1 else tuple(row[: len(keys)])
+            return result.setdefault(
+                key,
+                {"base": Decimal(0), "percentage": Decimal(0), "fixed": Decimal(0)},
+            )
+
+        for row in session.execute(
+            select(*keys, func.sum(ShiftReportDetails.summ))
+            .join(ShiftReports, ShiftReports.shift_report_id == ShiftReportDetails.shift_report)
+            .where(*where)
+            .group_by(*keys)
+        ).all():
+            part(row)["base"] = row[-1] or Decimal(0)
+        for row in session.execute(
+            select(*keys, ShiftReportAllowances.type, func.sum(ShiftReportAllowances.amount))
             .join(
                 ShiftReports,
                 ShiftReports.shift_report_id == ShiftReportAllowances.shift_report_id,
             )
             .where(
-                ShiftReportAllowances.amount.is_not(None),
                 exists().where(
                     ShiftReportDetails.shift_report == ShiftReports.shift_report_id
                 ),
                 *where,
             )
-            .group_by(group_by)
-        ).all()
-        return {UUID(str(key)): total or Decimal(0) for key, total in rows}
+            .group_by(*keys, ShiftReportAllowances.type)
+        ).all():
+            part(row)[FIXED if row[-2] == FIXED else PERCENTAGE] = row[-1] or Decimal(0)
+        return result
 
-    def fixed_allowance_sums(self, project_ids: Collection[UUID]) -> dict[UUID, float]:
-        """Per project, signed and not deleted shifts only, like the work statistics."""
+    @staticmethod
+    def _counted(project_ids: Collection[UUID]) -> tuple:
+        """Signed and not deleted shifts of the projects, like the work statistics."""
+        return (
+            ShiftReports.project.in_(project_ids),
+            ShiftReports.signed.is_(True),
+            ShiftReports.deleted.is_(False),
+        )
+
+    def payroll_sums(self, project_ids: Collection[UUID]) -> dict[UUID, dict[str, Decimal]]:
+        """Per project: base, percentage and fixed payroll of counted shifts."""
         if not project_ids:
             return {}
         with self.session_scope() as session:
-            sums = self._fixed_sums(
-                session,
-                ShiftReports.project,
-                ShiftReports.project.in_(project_ids),
-                ShiftReports.signed.is_(True),
-                ShiftReports.deleted.is_(False),
-            )
-        return {key: float(value) for key, value in sums.items()}
+            sums = self._sums(session, (ShiftReports.project,), *self._counted(project_ids))
+        return {UUID(str(key)): value for key, value in sums.items()}
 
-    def fixed_sums_for_shifts(self, shift_report_ids: Collection[UUID]) -> dict[UUID, Decimal]:
+    def payroll_sums_by_day(
+        self, project_ids: Collection[UUID], *where
+    ) -> dict[tuple[UUID, int], dict[str, Decimal]]:
+        """Per (project, shift date): for the monthly project leader statistics."""
+        if not project_ids:
+            return {}
+        with self.session_scope() as session:
+            return self._sums(
+                session,
+                (ShiftReports.project, ShiftReports.date),
+                *self._counted(project_ids),
+                *where,
+            )
+
+    def allowance_sums_for_shifts(
+        self, shift_report_ids: Collection[UUID]
+    ) -> dict[UUID, dict[str, Decimal]]:
+        """Per shift, without status filters: callers apply their own."""
         if not shift_report_ids:
             return {}
         with self.session_scope() as session:
-            return self._fixed_sums(
+            sums = self._sums(
                 session,
-                ShiftReports.shift_report_id,
+                (ShiftReports.shift_report_id,),
                 ShiftReports.shift_report_id.in_(shift_report_ids),
             )
+        return {UUID(str(key)): value for key, value in sums.items()}

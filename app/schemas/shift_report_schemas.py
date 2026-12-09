@@ -85,6 +85,16 @@ class ShiftReportCreateSchema(Schema):
     places = fields.List(fields.UUID(), required=False)
     # OK-161: catalog allowances; duplicates are ignored.
     allowances = fields.List(fields.UUID(), required=False)
+    # Automatic (employee period) allowances not to apply; unknown ids are no-ops.
+    excluded_allowances = fields.List(fields.UUID(), required=False)
+
+    @validates_schema
+    def validate_excluded_allowances(self, data, **kwargs):
+        if set(data.get("allowances") or ()) & set(data.get("excluded_allowances") or ()):
+            raise ValidationError(
+                "An allowance cannot be both selected and excluded.",
+                "excluded_allowances",
+            )
 
     @validates("date")
     def validate_date(self, value):

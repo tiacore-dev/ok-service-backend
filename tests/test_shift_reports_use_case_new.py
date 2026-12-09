@@ -116,7 +116,7 @@ class _FakeRepository:
     def get_shift_allowances(self, shift_report_ids):
         return {}
 
-    def get_fixed_allowance_sums(self, shift_report_ids):
+    def get_allowance_sums(self, shift_report_ids):
         return {}
 
     def get_shift_report_detail(self, shift_report_detail_id):

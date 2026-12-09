@@ -143,7 +143,7 @@ class ShiftManager(BaseDBManager):
         return detail_payroll(
             work_price.price,
             quantity,
-            AllowancesManager.shift_percentages(session, shift_report),
+            AllowancesManager.shift_percentages(shift_report),
         )
 
 
@@ -373,7 +373,7 @@ class ShiftReportsManager(ShiftManager):
                 new_report = ShiftReports(**shift_report_data)
                 session.add(new_report)
                 session.flush()  # Генерирует shift_report_id без коммита
-                # Snapshots first: the details below are priced with them.
+                # Lines are base pay only; percentage amounts are repriced after them.
                 # OK-162: per employee and shift day, under the employee lock above.
                 AllowancesManager.apply_to_shift(
                     session,
@@ -382,7 +382,8 @@ class ShiftReportsManager(ShiftManager):
                     shift_report_data["created_by"],
                     automatic=AllowancesManager.automatic_allowance_ids(
                         session, new_report
-                    ),
+                    )
+                    - set(data.get("excluded_allowances") or ()),
                 )
 
                 # 2. Создаем `shift_report_details`, если есть
@@ -413,6 +414,9 @@ class ShiftReportsManager(ShiftManager):
                         details_manager._sync_shift_report_materials(
                             session, detail, created_by
                         )
+                    AllowancesManager.reprice_percentages(
+                        session, shift_report_data["shift_report_id"]
+                    )
 
                 session.add_all(
                     ShiftPlaceRelations(
@@ -527,26 +531,25 @@ class ShiftReportsManager(ShiftManager):
                 session.flush()
                 moved = record.project != previous_project
                 # A move revalidates kept allowances against the destination specification.
-                allowances_changed = (
-                    allowance_ids is not None or moved
-                ) and AllowancesManager.replace_on_shift(
-                    session, record, allowance_ids, data["updated_by"], moved=moved
-                )
+                if allowance_ids is not None or moved:
+                    AllowancesManager.replace_on_shift(
+                        session, record, allowance_ids, data["updated_by"], moved=moved
+                    )
                 if (
                     record.night_shift or record.extreme_conditions
                 ) and AllowancesManager.has_allowances(session, record.shift_report_id):
                     raise LegacyModifierConflictError()
                 # Repriced in this transaction, so a rejected edit leaves pay untouched.
-                if allowances_changed or previous_flags != (
-                    record.night_shift,
-                    record.extreme_conditions,
-                ):
+                # Catalog allowances never enter the lines: only legacy flags reprice them.
+                if previous_flags != (record.night_shift, record.extreme_conditions):
                     ShiftReportsDetailsManager()._recalculate_details(
                         session,
                         record.shift_report_id,
-                        AllowancesManager.shift_percentages(session, record),
+                        AllowancesManager.shift_percentages(record),
                         record.user,
                     )
+                    # Snapshots added above were priced from the pre-flag-change base.
+                    AllowancesManager.reprice_percentages(session, record.shift_report_id)
                 return record.to_dict()
         except ShiftReportConflictError:
             raise
@@ -895,9 +898,24 @@ class ShiftReportsDetailsManager(ShiftManager):
                 )
             )
 
+    @staticmethod
+    def _lock_shift(session, shift_report_id):
+        """Shift lock before any line write: percentage allowances read the whole base.
+
+        Taken first, so concurrent line writes and shift edits queue on it
+        instead of deadlocking on the FK key-share of inserted lines.
+        """
+        return (
+            session.query(ShiftReports)
+            .filter(ShiftReports.shift_report_id == shift_report_id)
+            .with_for_update()
+            .first()
+        )
+
     def add_shift_report_deatails(self, created_by, **data):
         try:
             with self.session_scope() as session:
+                self._lock_shift(session, self._convert_to_uuid(data["shift_report"]))
                 summ = self.count_summ(
                     self._convert_to_uuid(data["work"]),
                     self._convert_to_uuid(data["shift_report"]),
@@ -920,6 +938,9 @@ class ShiftReportsDetailsManager(ShiftManager):
                     raise
                 self._sync_shift_report_materials(
                     session, new_record, created_by or new_record.created_by
+                )
+                AllowancesManager.reprice_percentages(
+                    session, self._convert_to_uuid(data["shift_report"])
                 )
                 return new_record.to_dict()
         except Exception as e:
@@ -1019,12 +1040,8 @@ class ShiftReportsDetailsManager(ShiftManager):
                     )
                     return None
 
-                # Получаем shift_report
-                shift_report = (
-                    session.query(ShiftReports)
-                    .filter(ShiftReports.shift_report_id == detail.shift_report)
-                    .first()
-                )
+                # Получаем shift_report (под блокировкой: пересчёт процентных надбавок)
+                shift_report = self._lock_shift(session, detail.shift_report)
 
                 if not shift_report:
                     logger.warning(
@@ -1046,7 +1063,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                 new_summ = self.update_summ(
                     detail.work,
                     detail.quantity,
-                    AllowancesManager.shift_percentages(session, shift_report),
+                    AllowancesManager.shift_percentages(shift_report),
                     session,
                     shift_report.user,
                 )
@@ -1059,6 +1076,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                     raise ShiftReportWorkUnavailableError([detail.work])
 
                 self._sync_shift_report_materials(session, detail, detail.created_by)
+                AllowancesManager.reprice_percentages(session, detail.shift_report)
                 session.commit()
                 logger.info(
                     f"[INFO] Обновлены данные для shift_report_detail {
@@ -1085,6 +1103,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                 )
                 if not record:
                     return None
+                self._lock_shift(session, record.shift_report)
 
                 session.query(ShiftReportMaterials).filter(
                     ShiftReportMaterials.shift_report_detail
@@ -1092,6 +1111,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                 ).delete(synchronize_session=False)
                 session.delete(record)
                 session.flush()
+                AllowancesManager.reprice_percentages(session, record.shift_report)
                 return record.to_dict()
         except Exception as e:
             logger.error(

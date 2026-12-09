@@ -46,7 +46,18 @@ for _model in (shift_report_create_model, shift_report_bulk_create_model):
             "applied to every created shift. Duplicates are ignored. Cannot be "
             "combined with night_shift or extreme_conditions. OK-162: allowances "
             "assigned to each employee for the shift date are added automatically "
-            "(once per allowance); omitted or [] does not disable them."
+            "(once per allowance); omitted or [] does not disable them, use "
+            "excluded_allowances."
+        ),
+    )
+    _model["excluded_allowances"] = fields.List(
+        fields.String(format="uuid"),
+        required=False,
+        description=(
+            "Automatic (employee period) allowances not to apply to the created "
+            "shifts; the same set for every shift. Ids that would not be applied "
+            "anyway are ignored. Must not overlap allowances (400). Omitted or [] "
+            "keeps the automatic selection. Roles: admin, manager, project-leader."
         ),
     )
 shift_report_bulk_msg_model = Model(
@@ -66,7 +77,8 @@ shift_report_edit_model["allowances"] = fields.List(
         "OK-161: omitted keeps the saved allowances; a list replaces the selection "
         "([] removes all). Allowances kept from the saved selection keep their "
         "saved snapshot; added ones are validated and snapshotted from the catalog. "
-        "Work lines are repriced only when the selection changes."
+        "New snapshots get their amount from the current base; work lines are "
+        "not repriced (only legacy night_shift/extreme_conditions changes do)."
     ),
 )
 
@@ -88,9 +100,11 @@ shift_report_allowance_model = Model(
         "type": fields.String(required=True, enum=["percentage", "fixed"]),
         "value": fields.Float(required=True, description="Rate (%) or fixed value when applied"),
         "amount": fields.Float(
-            required=False,
-            allow_null=True,
-            description="Fixed allowances: money added once to the shift payroll; null for percentage",
+            required=True,
+            description=(
+                "Money of the allowance in the shift payroll: fixed value, or "
+                "round(base × value / 100, 0.01) for percentage. Never null"
+            ),
         ),
         "source": fields.String(
             required=False,
@@ -203,7 +217,11 @@ shift_report_model = Model(
             required=False, description="Comment for the shift report"
         ),
         "shift_report_details_sum": fields.Float(
-            required=False, description="Sum of shift_report_details"
+            required=False,
+            description=(
+                "Base payroll: sum of the work lines (summ). Catalog allowances are "
+                "not inside it; legacy night_shift/extreme_conditions are."
+            ),
         ),
         "shift_report_details_summ_by_estimate": fields.Float(
             required=False,
@@ -214,11 +232,29 @@ shift_report_model = Model(
             required=False,
             description="OK-161: allowance snapshots applied to the shift",
         ),
+        "shift_report_allowances_percentage_sum": fields.Float(
+            required=False,
+            description=(
+                "Percentage allowances: each = round(base × value / 100, 0.01) from the "
+                "same base shift_report_details_sum; 0 while the shift has no work lines."
+            ),
+        ),
         "shift_report_allowances_fixed_sum": fields.Float(
             required=False,
             description=(
-                "OK-161: fixed allowances added once to the shift payroll (0 while the "
-                "shift has no work lines). Shift payroll = shift_report_details_sum + this."
+                "Fixed allowances added once to the shift payroll (0 while the "
+                "shift has no work lines)."
+            ),
+        ),
+        "shift_report_allowances_sum": fields.Float(
+            required=False,
+            description="Percentage + fixed allowances of the shift.",
+        ),
+        "shift_report_payroll_sum": fields.Float(
+            required=False,
+            description=(
+                "Shift payroll = shift_report_details_sum + shift_report_allowances_sum. "
+                "Same status rules as shift_report_details_sum."
             ),
         ),
     },

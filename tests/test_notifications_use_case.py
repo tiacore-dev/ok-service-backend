@@ -185,6 +185,9 @@ def test_mailing_recipients_checks_existence_without_aggregating_counters():
             self.exists = exists
             self.calls = []
 
+        def list_mailings(self, filters, offset, limit):
+            raise AssertionError("recipients must not list mailings")
+
         def get_mailing(self, mailing_id):
             raise AssertionError("recipients must not aggregate mailing counters")
 

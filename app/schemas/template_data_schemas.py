@@ -220,8 +220,11 @@ class ShiftReportAllowancePrintSchema(PrintSchema):
     value = fields.Float(required=True, metadata=meta("Ставка при применении", 25.0))
     amount = fields.Float(
         required=True,
-        allow_none=True,
-        metadata=meta("Фиксированная сумма к ФОТ смены; null для процентной", None),
+        metadata=meta(
+            "Сумма надбавки в ФОТ смены: fixed — ставка, percentage — "
+            "база × ставка / 100 до копеек",
+            250.0,
+        ),
     )
 
 
@@ -325,7 +328,8 @@ class ShiftReportRegistryPrintSchema(PrintSchema):
         required=True, allow_none=True, metadata=meta("Комментарий смены", None)
     )
     shift_report_details_sum = fields.Float(
-        required=True, metadata=meta("Сумма сохранённых сумм деталей", 350.0)
+        required=True,
+        metadata=meta("Базовый ФОТ: сумма строк работ (без надбавок справочника)", 350.0),
     )
     shift_report_details_summ_by_estimate = fields.Float(
         required=True, metadata=meta("Стоимость смены по спецификации", 375.625)
@@ -335,12 +339,21 @@ class ShiftReportRegistryPrintSchema(PrintSchema):
         required=True,
         metadata=meta("Надбавки смены (снимки на момент применения)", []),
     )
+    shift_report_allowances_percentage_sum = fields.Float(
+        required=True,
+        metadata=meta("Процентные надбавки смены от базового ФОТ (0 без деталей)", 0.0),
+    )
     shift_report_allowances_fixed_sum = fields.Float(
         required=True,
+        metadata=meta("Фиксированные надбавки к ФОТ смены (0 без деталей)", 0.0),
+    )
+    shift_report_allowances_sum = fields.Float(
+        required=True, metadata=meta("Все надбавки смены: процентные + fixed", 0.0)
+    )
+    shift_report_payroll_sum = fields.Float(
+        required=True,
         metadata=meta(
-            "Фиксированные надбавки к ФОТ смены (0 без деталей); "
-            "ФОТ смены = shift_report_details_sum + это поле",
-            0.0,
+            "ФОТ смены = shift_report_details_sum + shift_report_allowances_sum", 350.0
         ),
     )
 
@@ -576,8 +589,19 @@ class WorkProgressStatsPrintSchema(PrintSchema):
 class WorkProgressSummaryPrintSchema(WorkProgressStatsPrintSchema):
     """Totals of a project, object or selection; per-work rows have no such field."""
 
+    shift_report_payroll_base_summ = _stat(
+        "Базовый ФОТ согласованных смен: все строки работ, включая работы вне плана",
+        None,
+    )
+    shift_report_allowances_percentage_summ = _stat(
+        "Процентные надбавки к ФОТ (уровень смены, вне работ)", None
+    )
     shift_report_allowances_fixed_summ = _stat(
-        "Фиксированные надбавки к ФОТ (вне работ)", None
+        "Фиксированные надбавки к ФОТ (уровень смены, вне работ)", None
+    )
+    shift_report_allowances_summ = _stat("Все надбавки к ФОТ", None)
+    shift_report_payroll_summ = _stat(
+        "ФОТ = shift_report_payroll_base_summ + shift_report_allowances_summ", None
     )
 
 
@@ -749,6 +773,12 @@ class PayrollTemplateDataSchema(PrintSchema):
         required=True,
         metadata=meta(
             "Итог по расценкам спецификации; отсутствия не начисляются", 12345.67
+        ),
+    )
+    total_payroll_sum = fields.Float(
+        required=True,
+        metadata=meta(
+            "ФОТ исполнителя за период: сумма shift_report_payroll_sum смен", 12000.0
         ),
     )
 

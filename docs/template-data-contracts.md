@@ -112,8 +112,15 @@ shift_reports[]: ShiftReportRegistryPrintSchema
 Содержит данные реестра: ID и номер смены, исполнителя, спецификацию, объект,
 даты, координаты и расстояния начала/окончания, UUID браузеров, признаки
 `signed`, `deleted`, `night_shift`, `extreme_conditions`, `short_shift`,
-`leave_id`, комментарий, аудит создания/согласования/изменения и обе суммы:
-`shift_report_details_sum`, `shift_report_details_summ_by_estimate`.
+`leave_id`, комментарий, аудит создания/согласования/изменения и суммы:
+`shift_report_details_sum` (базовый ФОТ — Σ строк работ),
+`shift_report_details_summ_by_estimate`, а также надбавки смены:
+`allowances[]` (снимки `allowance_id`, `name`, `type`, `value`, `amount`),
+`shift_report_allowances_percentage_sum`, `shift_report_allowances_fixed_sum`,
+`shift_report_allowances_sum` и `shift_report_payroll_sum` = база + надбавки.
+Надбавки считаются только у смены со строками работ; процентная — от базы
+своей смены. Формулы и округление — [allowances.md](./allowances.md#расчёт).
+Эти поля есть и в `shift_report`, и в сменах ведомости.
 
 UUID браузеров включают nullable-поля `start_browser_id`, `finish_browser_id`
 и `modified_browser_id` (браузер последнего успешного edit). Они также доступны
@@ -159,6 +166,7 @@ data[]:
   leave[]: LeavePrintSchema
   shift_report[]: ShiftReportWithDetailsPrintSchema
 total_summ: number
+total_payroll_sum: number
 ```
 
 В `parameters.user` — тот же выбранный исполнитель, что и в корневом `user`.
@@ -189,6 +197,10 @@ SUM(shift_report_details.quantity × project_works.price)
 Отсутствия отображаются информационно, начислений по ним нет.
 Не использовать сохранённую `detail.summ` или добавлять стоимость материалов
 к зарплатному итогу.
+
+`total_payroll_sum` — ФОТ исполнителя за период: Σ `shift_report_payroll_sum`
+смен ведомости (база строк + процентные и fixed надбавки). Это деньги
+исполнителю, в отличие от сметного `total_summ`.
 
 ## `object_report` — отчёт по объектам
 
@@ -290,7 +302,7 @@ objects[]:
 | `project_work_quantity` | План, количество (`project_works.quantity`) |
 | `project_work_summ` | План, сметная стоимость (`quantity × price`) |
 | `shift_report_details_quantity` | Факт, количество (подписанные неудалённые смены) |
-| `shift_report_details_summ` | Факт, ФОТ — сохранённые суммы исполнителям |
+| `shift_report_details_summ` | Факт по работам плана — сохранённые суммы строк (база, без надбавок справочника) |
 | `shift_report_details_summ_by_estimate` | Факт по сметной цене |
 | `presented_quantity`, `presented_summ` | Предъявлено в приёмках |
 | `accepted_quantity`, `accepted_summ` | Принято (`documents_signed`) |
@@ -307,6 +319,12 @@ objects[]:
 фактом; объект без спецификаций — с `projects: []` и `null` в `stats`.
 Плановый и фактический ФОТ, работы и материалы, статус объекта и статус
 спецификации — разные поля. Объектный итог `payroll_plan` не вычисляется.
+
+Итоги спецификации, объекта и выборки (не строки работ) дополнительно
+содержат ФОТ уровня смены: `shift_report_payroll_base_summ`,
+`shift_report_allowances_percentage_summ`, `shift_report_allowances_fixed_summ`,
+`shift_report_allowances_summ`, `shift_report_payroll_summ` — те же поля и
+правила, что в статистике экрана ([allowances.md](./allowances.md#статистика-и-шаблоны)).
 
 Порядок: объекты по названию и UUID, спецификации по `created_at` и UUID,
 `works` — по `work_id`, `materials` — по `material_id`. Числа — JSON numbers,

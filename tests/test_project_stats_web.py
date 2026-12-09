@@ -27,6 +27,7 @@ def projects_web(monkeypatch):
     api.add_namespace(routes.project_ns)
     api.models[place_model.name] = place_model
     repository = Mock(spec=SQLAlchemyProjectRepository)
+    repository.get_project_payroll.return_value = PAYROLL
     monkeypatch.setattr(routes, "_repository", lambda: repository)
     return app, app.test_client(), repository
 
@@ -39,8 +40,18 @@ def headers(app, role="manager"):
     return {"Authorization": f"Bearer {token}"}
 
 
+PAYROLL = {
+    "shift_report_payroll_base_summ": 1000.0,
+    "shift_report_allowances_percentage_summ": 450.0,
+    "shift_report_allowances_fixed_summ": 300.0,
+    "shift_report_allowances_summ": 750.0,
+    "shift_report_payroll_summ": 1750.0,
+}
+
+
 def payload():
     return {
+        "payroll": PAYROLL,
         "stats": {
             str(uuid4()): {
                 "project_work_quantity": value,

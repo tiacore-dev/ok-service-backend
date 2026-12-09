@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.domain.allowances import shift_fixed_total
+from app.domain.allowances import shift_allowance_sums
 from app.domain.template_generation.period import validate_report_period_end
 from app.domain.templates import TemplateTypes
 
@@ -58,8 +58,14 @@ def printable_shift(
         ZERO,
     )
     result["allowances"] = source.allowances
-    result["shift_report_allowances_fixed_sum"] = shift_fixed_total(
-        (row["amount"] for row in source.allowances), bool(rows)
+    percentage, fixed = shift_allowance_sums(
+        ((row["type"], row["amount"]) for row in source.allowances), bool(rows)
+    )
+    result["shift_report_allowances_percentage_sum"] = percentage
+    result["shift_report_allowances_fixed_sum"] = fixed
+    result["shift_report_allowances_sum"] = percentage + fixed
+    result["shift_report_payroll_sum"] = (
+        result["shift_report_details_sum"] + percentage + fixed
     )
     if details:
         result["shift_report_details"] = rows
@@ -137,11 +143,12 @@ class BuildDocumentData:
         reports = self.repository.shifts(parameters, start, end)
         leaves = self.repository.leaves(parameters.user, start, end)
         by_day: dict[date, list[dict[str, Any]]] = {}
-        total = ZERO
+        total = payroll = ZERO
         for report in reports:
             row = printable_shift(report, details=True)
             by_day.setdefault(day_of(row["date"]), []).append(row)
             total += row["shift_report_details_summ_by_estimate"]
+            payroll += row["shift_report_payroll_sum"]
         days = []
         current, last = parameters.date_from, parameters.date_to
         assert current is not None and last is not None
@@ -169,6 +176,7 @@ class BuildDocumentData:
             "user": user,
             "data": days,
             "total_summ": total,
+            "total_payroll_sum": payroll,
         }
 
     def _objects(

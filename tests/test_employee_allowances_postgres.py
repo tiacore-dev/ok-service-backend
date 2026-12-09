@@ -18,7 +18,14 @@ from app.database.models import (
     Users,
 )
 from tests import test_allowances_postgres as ok161
-from tests.test_allowances_postgres import auth, create, shift_payload, snapshots, summ
+from tests.test_allowances_postgres import (
+    auth,
+    create,
+    payroll,
+    shift_payload,
+    snapshots,
+    summ,
+)
 
 # OK-161 fixtures reused as is.
 add_allowance = ok161.add_allowance
@@ -258,7 +265,8 @@ def test_inclusive_period_boundaries(client, jwt_token_admin, db_session, add_al
     response = shift(client, jwt_token_admin, seed_user, seed_project, work_line, date=date)
     assert response.status_code == 200, response.json
     shift_id = response.json["shift_report_id"]
-    assert summ(db_session, shift_id) == [D("1250.00") if applied else D("1000.00")]
+    assert summ(db_session, shift_id) == [D("1000.00")]  # base never carries allowances
+    assert payroll(db_session, shift_id) == (D("1250.00") if applied else D("1000.00"))
     assert sources(db_session, shift_id) == ([("A", "automatic")] if applied else [])
 
 
@@ -293,7 +301,11 @@ def test_bulk_resolves_each_employee_independently(client, jwt_token_admin, db_s
     assert sources(db_session, by_user[seed_user["user_id"]]) == [("A", "automatic")]
     assert sources(db_session, by_user[seed_leader["user_id"]]) == [("B", "automatic"), ("F", "automatic")]
     assert sources(db_session, by_user[seed_admin["user_id"]]) == []
-    assert summ(db_session, by_user[seed_leader["user_id"]]) == [D("1100.00")]
+    # Leader: base 1000 + 10% + fixed 500, independent of the other employees.
+    assert summ(db_session, by_user[seed_leader["user_id"]]) == [D("1000.00")]
+    assert payroll(db_session, by_user[seed_leader["user_id"]]) == D("1600.00")
+    assert payroll(db_session, by_user[seed_user["user_id"]]) == D("1250.00")
+    assert payroll(db_session, by_user[seed_admin["user_id"]]) == D("1000.00")
 
 
 def test_overlapping_periods_apply_each_allowance_once(client, jwt_token_admin, db_session, add_allowance, assign, seed_user, seed_project, work_line):
@@ -303,10 +315,10 @@ def test_overlapping_periods_apply_each_allowance_once(client, jwt_token_admin, 
     assign(seed_user["user_id"], a, ms(3), ms(9))
     assign(seed_user["user_id"], f, ms(4), ms(4))
     shift_id = shift(client, jwt_token_admin, seed_user, seed_project, work_line, date=ms(4)).json["shift_report_id"]
-    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None), ("F", "fixed", D("500"), D("500.00"))]
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("250.00")), ("F", "fixed", D("500"), D("500.00"))]
     view = client.get(f"/shift_reports/{shift_id}/view", headers=auth(jwt_token_admin)).json["shift_report"]
     assert sorted((item["name"], item["source"]) for item in view["allowances"]) == [("A", "automatic"), ("F", "automatic")]
-    assert summ(db_session, shift_id) == [D("1250.00")]
+    assert (summ(db_session, shift_id), payroll(db_session, shift_id)) == ([D("1000.00")], D("1750.00"))
 
 
 def test_manual_and_automatic_same_allowance_is_one_manual_snapshot(client, jwt_token_admin, db_session, add_allowance, assign, seed_user, seed_project, work_line):
@@ -315,7 +327,7 @@ def test_manual_and_automatic_same_allowance_is_one_manual_snapshot(client, jwt_
     assign(seed_user["user_id"], a)
     shift_id = shift(client, jwt_token_admin, seed_user, seed_project, work_line, allowances=[a, b]).json["shift_report_id"]
     assert sources(db_session, shift_id) == [("A", "manual"), ("B", "manual")]
-    assert summ(db_session, shift_id) == [D("1450.00")]
+    assert (summ(db_session, shift_id), payroll(db_session, shift_id)) == ([D("1000.00")], D("1450.00"))
     # An empty manual selection does not disable automatic ones.
     other = shift(client, jwt_token_admin, seed_user, seed_project, work_line, date=ms(2), allowances=[]).json["shift_report_id"]
     assert sources(db_session, other) == [("A", "automatic")]
@@ -374,6 +386,62 @@ def test_legacy_flags_with_automatic_allowance_is_a_409(client, jwt_token_admin,
     assert db_session.query(ShiftReportAllowances).count() == 0
 
 
+# Excluding automatic allowances at creation
+
+
+def test_excluded_automatic_allowance_is_not_applied(client, jwt_token_admin, db_session, add_allowance, assign, seed_user, seed_project, work_line):
+    a = add_allowance("A", value=25)
+    f = add_allowance("F", "fixed", 500)
+    assign(seed_user["user_id"], a)
+    assign(seed_user["user_id"], f)
+    unknown = str(uuid4())  # not applicable anyway: ignored
+    response = shift(client, jwt_token_admin, seed_user, seed_project, work_line, excluded_allowances=[a, unknown])
+    assert response.status_code == 200, response.json
+    shift_id = response.json["shift_report_id"]
+    assert sources(db_session, shift_id) == [("F", "automatic")]
+    assert payroll(db_session, shift_id) == D("1500.00")
+    # Default stays automatic.
+    other = shift(client, jwt_token_admin, seed_user, seed_project, work_line, date=ms(2), excluded_allowances=[]).json["shift_report_id"]
+    assert sources(db_session, other) == [("A", "automatic"), ("F", "automatic")]
+
+
+def test_excluding_the_automatic_allowance_avoids_the_legacy_409(client, jwt_token_admin, db_session, add_allowance, assign, seed_user, seed_project, work_line):
+    a = add_allowance("A")
+    assign(seed_user["user_id"], a)
+    response = shift(client, jwt_token_admin, seed_user, seed_project, work_line, night_shift=True, excluded_allowances=[a])
+    assert response.status_code == 200, response.json
+    assert sources(db_session, response.json["shift_report_id"]) == []
+    assert summ(db_session, response.json["shift_report_id"]) == [D("1250.00")]
+
+
+def test_selected_and_excluded_overlap_is_a_400(client, jwt_token_admin, db_session, add_allowance, seed_user, seed_project, work_line):
+    a = add_allowance("A")
+    response = shift(client, jwt_token_admin, seed_user, seed_project, work_line, allowances=[a], excluded_allowances=[a])
+    assert response.status_code == 400, response.json
+    assert db_session.query(ShiftReports).count() == 0
+
+
+def test_bulk_excludes_for_every_employee_and_replay_keeps_it(client, jwt_token_admin, db_session, add_allowance, assign, seed_user, seed_leader, seed_project, work_line):
+    a = add_allowance("A", value=25)
+    b = add_allowance("B", value=10)
+    assign(seed_user["user_id"], a)
+    assign(seed_leader["user_id"], a)
+    assign(seed_leader["user_id"], b)
+    payload = shift_payload(seed_user, seed_project, work_line, date=DEC_1, excluded_allowances=[a])
+    del payload["user"]
+    payload["user_ids"] = [seed_user["user_id"], seed_leader["user_id"]]
+    first = create(client, jwt_token_admin, payload, key="excl-bulk", url="/shift_reports/add-bulk")
+    assert first.status_code == 200, first.json
+    by_user = {str(row.user): str(row.shift_report_id) for row in db_session.query(ShiftReports).all()}
+    assert sources(db_session, by_user[seed_user["user_id"]]) == []
+    assert sources(db_session, by_user[seed_leader["user_id"]]) == [("B", "automatic")]
+    replay = create(client, jwt_token_admin, payload, key="excl-bulk", url="/shift_reports/add-bulk")
+    assert replay.json["shift_report_ids"] == first.json["shift_report_ids"]
+    changed = create(client, jwt_token_admin, {**payload, "excluded_allowances": []}, key="excl-bulk", url="/shift_reports/add-bulk")
+    assert changed.status_code != 200  # same key, different request
+    assert db_session.query(ShiftReports).count() == 2
+
+
 # History
 
 
@@ -385,15 +453,15 @@ def test_history_survives_period_changes_and_new_rates(client, jwt_token_admin, 
 
     assert client.patch(f"/employee_allowances/{assignment}/edit", json={"end_date": ms(2)}, headers=headers).status_code == 200
     client.patch(f"/allowances/{a}/edit", json={"value": 30}, headers=headers)
-    assert snapshots(db_session, old) == [("A", "percentage", D("25"), None)]
-    assert summ(db_session, old) == [D("1250.00")]
+    assert snapshots(db_session, old) == [("A", "percentage", D("25"), D("250.00"))]
+    assert payroll(db_session, old) == D("1250.00")
 
     inside = shift(client, jwt_token_admin, seed_user, seed_project, work_line, date=ms(2)).json["shift_report_id"]
     cut_off = shift(client, jwt_token_admin, seed_user, seed_project, work_line, date=ms(5)).json["shift_report_id"]
-    assert (summ(db_session, inside), summ(db_session, cut_off)) == ([D("1300.00")], [D("1000.00")])
+    assert (payroll(db_session, inside), payroll(db_session, cut_off)) == (D("1300.00"), D("1000.00"))
 
     client.patch(f"/employee_allowances/{assignment}/cancel", headers=headers)
-    assert summ(db_session, old) == [D("1250.00")]
+    assert payroll(db_session, old) == D("1250.00")
     assert sources(db_session, old) == [("A", "automatic")]
     # Editing an old shift's date or employee never re-runs automatic selection.
     assert client.patch(f"/shift_reports/{cut_off}/edit", json={"date": ms(1)}, headers=headers).status_code == 200
@@ -424,7 +492,7 @@ def test_specification_move_keeps_ok161_rules_for_automatic_snapshots(client, jw
     add_allowance.link(other_project, [a])
     client.patch(f"/allowances/{a}/edit", json={"value": 40}, headers=headers)
     assert client.patch(f"/shift_reports/{shift_id}/edit", json={"project": other_project}, headers=headers).status_code == 200
-    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None)]
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("250.00"))]
     assert sources(db_session, shift_id) == [("A", "automatic")]
 
 
@@ -440,9 +508,12 @@ def test_statistics_and_templates_see_automatic_fixed_allowance(client, jwt_toke
     shift_id = shift(client, jwt_token_admin, seed_user, seed_project, work_line).json["shift_report_id"]
     assert client.patch(f"/shift_reports/{shift_id}/sign", headers=auth(jwt_token_admin)).status_code == 200
     project_id = UUID(seed_project["project_id"])
-    assert AllowancesManager().fixed_allowance_sums([project_id]) == {project_id: 500.0}
+    assert AllowancesManager().payroll_sums([project_id]) == {
+        project_id: {"base": D("1000.00"), "percentage": D(0), "fixed": D("500.00")}
+    }
     rows = SQLAlchemyDocumentDataRepository().shifts(GenerationParameters(shift_report_id=UUID(shift_id)), None, None)
-    assert printable_shift(rows[0])["shift_report_allowances_fixed_sum"] == D("500.00")
+    printed = printable_shift(rows[0])
+    assert (printed["shift_report_allowances_fixed_sum"], printed["shift_report_payroll_sum"]) == (D("500.00"), D("1500.00"))
 
 
 # Idempotency
@@ -465,7 +536,7 @@ def test_single_replay_ignores_later_assignment_and_catalog_changes(client, jwt_
     assert (replay.status_code, replay.json["shift_report_id"]) == (200, first.json["shift_report_id"])
     assert db_session.query(ShiftReports).count() == 1
     assert sources(db_session, first.json["shift_report_id"]) == [("A", "automatic")]
-    assert summ(db_session, first.json["shift_report_id"]) == [D("1250.00")]
+    assert payroll(db_session, first.json["shift_report_id"]) == D("1250.00")
 
 
 def test_bulk_replay_ignores_new_assignments(client, jwt_token_admin, db_session, add_allowance, assign, seed_user, seed_leader, seed_project, work_line):
@@ -523,8 +594,8 @@ def test_view_and_list_return_snapshots_with_provenance(client, jwt_token_admin,
     m = mixed_shift
     view, listed = responses(client, jwt_token_admin, m["shift"])
     expected = [
-        ("A", "percentage", 25.0, None, "automatic"),
-        ("C", "percentage", 10.0, None, "manual"),
+        ("A", "percentage", 25.0, 250.0, "automatic"),
+        ("C", "percentage", 10.0, 100.0, "manual"),
         ("F", "fixed", 500.0, 500.0, "automatic"),
     ]
     for payload in (view, listed):
@@ -532,7 +603,9 @@ def test_view_and_list_return_snapshots_with_provenance(client, jwt_token_admin,
         assert applied(payload) == expected
         assert {item["allowance_id"] for item in payload["allowances"]} == {m["a"], m["f"], m["c"]}
     assert listed["shift_report_allowances_fixed_sum"] == 500.0  # list counts unsigned
+    assert listed["shift_report_payroll_sum"] == 1850.0  # 1000 + 250 + 100 + 500
     assert view["shift_report_allowances_fixed_sum"] == 0  # view: signed only (OK-161)
+    assert view["shift_report_payroll_sum"] == 0
 
     headers = auth(jwt_token_admin)
     client.patch(f"/allowances/{m['a']}/edit", json={"name": "A2", "value": 40, "is_active": False}, headers=headers)
@@ -541,6 +614,7 @@ def test_view_and_list_return_snapshots_with_provenance(client, jwt_token_admin,
     view, listed = responses(client, jwt_token_admin, m["shift"])
     assert applied(view) == applied(listed) == expected
     assert view["shift_report_allowances_fixed_sum"] == 500.0
+    assert (view["shift_report_allowances_sum"], view["shift_report_payroll_sum"]) == (850.0, 1850.0)
 
 
 def test_allowances_edit_semantics(client, jwt_token_admin, db_session, add_allowance, mixed_shift):
@@ -552,10 +626,10 @@ def test_allowances_edit_semantics(client, jwt_token_admin, db_session, add_allo
 
     def state():
         _, listed = responses(client, jwt_token_admin, m["shift"])
-        return applied(listed), summ(db_session, m["shift"]), listed["shift_report_allowances_fixed_sum"]
+        return applied(listed), summ(db_session, m["shift"]), listed["shift_report_payroll_sum"]
 
     full = state()
-    assert full[1:] == ([D("1350.00")], 500.0)
+    assert full[1:] == ([D("1000.00")], 1850.0)
 
     # Omitted field: every snapshot is kept.
     assert edit({"comment": "x"}).status_code == 200
@@ -566,8 +640,8 @@ def test_allowances_edit_semantics(client, jwt_token_admin, db_session, add_allo
     assert edit({"allowances": [m["a"], m["c"]]}).status_code == 200
     partial = state()
     assert partial == (
-        [("A", "percentage", 25.0, None, "automatic"), ("C", "percentage", 10.0, None, "manual")],
-        [D("1350.00")], 0,
+        [("A", "percentage", 25.0, 250.0, "automatic"), ("C", "percentage", 10.0, 100.0, "manual")],
+        [D("1000.00")], 1350.0,
     )
 
     # A failing replacement changes nothing.
@@ -587,9 +661,9 @@ def test_allowances_edit_semantics(client, jwt_token_admin, db_session, add_allo
 
     # Empty list removes everything and reprices the line.
     assert edit({"allowances": []}).status_code == 200
-    assert state() == ([], [D("1000.00")], 0)
+    assert state() == ([], [D("1000.00")], 1000.0)
     assert edit({"comment": "after"}).status_code == 200
-    assert state() == ([], [D("1000.00")], 0)
+    assert state() == ([], [D("1000.00")], 1000.0)
 
 
 # Concurrency

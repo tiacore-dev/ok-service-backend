@@ -112,6 +112,7 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
             ],
             "places": list(command.places),
             "allowances": list(command.allowances),
+            "excluded_allowances": list(command.excluded_allowances),
         }
         created = self.reports_manager.add_shift_report_with_details(
             payload, created_by=command.created_by or command.user
@@ -340,10 +341,10 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
     ) -> dict[UUID, list[dict]]:
         return AllowancesManager().list_for_shifts(shift_report_ids)
 
-    def get_fixed_allowance_sums(
+    def get_allowance_sums(
         self, shift_report_ids: Collection[UUID]
-    ) -> dict[UUID, Decimal]:
-        return AllowancesManager().fixed_sums_for_shifts(shift_report_ids)
+    ) -> dict[UUID, dict[str, Decimal]]:
+        return AllowancesManager().allowance_sums_for_shifts(shift_report_ids)
 
     def get_project_stats(self, project_id: UUID) -> dict:
         if self.statistics is None:

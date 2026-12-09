@@ -123,6 +123,9 @@ class FakeProjectRepository:
             str(project_id): {"project_work_quantity": 0}
         }
 
+    def get_project_payroll(self, project_id: UUID) -> dict[str, float | None]:
+        return {"shift_report_payroll_summ": 1750.0}
+
     def get_project_leader_stats(self, project_leader_id: UUID) -> dict[str, object]:
         return {"total": {}, "projects": []}
 
@@ -415,6 +418,7 @@ def test_project_stats_use_cases_delegate_to_repository():
     assert GetProjectStatsUseCase(repository=repository).execute(project.project_id, actor) == {
         "stats": repository.stats,
         "material_stats": repository.stats_by_materials,
+        "payroll": {"shift_report_payroll_summ": 1750.0},
     }
 
 

@@ -96,6 +96,13 @@ def summ(db_session, shift_id):
     ]
 
 
+def payroll(db_session, shift_id):
+    """Shift payroll: base lines + snapshot amounts (allowances need work lines)."""
+    lines = summ(db_session, shift_id)
+    amounts = [amount for *_, amount in snapshots(db_session, shift_id)]
+    return sum(lines, D(0)) + (sum(amounts, D(0)) if lines else D(0))
+
+
 def snapshots(db_session, shift_id):
     db_session.expire_all()
     return sorted(
@@ -174,8 +181,10 @@ def test_single_create_adds_percentages_from_the_same_base(client, jwt_token_adm
     response = create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line, allowances=[a, b, a]))
     assert response.status_code == 200, response.json
     shift_id = response.json["shift_report_id"]
-    assert summ(db_session, shift_id) == [D("1450.00")]
-    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None), ("B", "percentage", D("20"), None)]
+    # Lines keep the base; each percentage is shift-level money from the same base.
+    assert summ(db_session, shift_id) == [D("1000.00")]
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("250.00")), ("B", "percentage", D("20"), D("200.00"))]
+    assert payroll(db_session, shift_id) == D("1450.00")
     view = client.get(f"/shift_reports/{shift_id}/view", headers=auth(jwt_token_admin)).json["shift_report"]
     assert sorted((item["name"], item["value"]) for item in view["allowances"]) == [("A", 25.0), ("B", 20.0)]
     listed = client.get("/shift_reports/all", headers=auth(jwt_token_admin)).json["shift_reports"]
@@ -212,8 +221,8 @@ def test_bulk_applies_to_every_shift_and_rolls_back_on_invalid(client, jwt_token
     response = create(client, jwt_token_admin, payload, url="/shift_reports/add-bulk")
     assert response.status_code == 200, response.json
     for shift_id in response.json["shift_report_ids"]:
-        assert summ(db_session, shift_id) == [D("1250.00")]
-        assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None)]
+        assert summ(db_session, shift_id) == [D("1000.00")]
+        assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("250.00"))]
 
 
 def test_legacy_flags_and_allowances_cannot_be_combined(client, jwt_token_admin, db_session, add_allowance, seed_user, seed_project, work_line):
@@ -294,16 +303,18 @@ def test_snapshots_survive_catalog_edit_archive_and_availability_removal(client,
     client.patch(f"/allowances/{a}/edit", json={"name": "A2", "value": 40, "is_active": False}, headers=headers)
     add_allowance.link(seed_project["project_id"], [])
 
-    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None)]
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("250.00"))]
     view = client.get(f"/shift_reports/{shift_id}/view", headers=headers).json["shift_report"]
     assert [(item["name"], item["value"]) for item in view["allowances"]] == [("A", 25.0)]
-    # A new work line and a quantity edit still use the saved 25%, not the catalog.
+    # A new work line: base 1200, the saved 25% (not the catalog 40%) reprices to 300.
     response = client.post("/shift_report_details/add", json={**work_line, "shift_report": shift_id, "quantity": 2}, headers=headers)
     assert response.status_code == 200, response.json
-    assert sorted(summ(db_session, shift_id)) == [D("250.00"), D("1250.00")]
+    assert sorted(summ(db_session, shift_id)) == [D("200.00"), D("1000.00")]
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("300.00"))]
     # Unrelated shift edit keeps the saved selection.
     assert client.patch(f"/shift_reports/{shift_id}/edit", json={"comment": "x"}, headers=headers).status_code == 200
-    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None)]
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("300.00"))]
+    assert payroll(db_session, shift_id) == D("1500.00")
 
 
 def test_new_applications_use_current_settings(client, jwt_token_admin, db_session, add_allowance, seed_user, seed_project, work_line):
@@ -311,7 +322,8 @@ def test_new_applications_use_current_settings(client, jwt_token_admin, db_sessi
     first = create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line, allowances=[a])).json["shift_report_id"]
     client.patch(f"/allowances/{a}/edit", json={"value": 10}, headers=auth(jwt_token_admin))
     second = create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line, date=1735776000000, allowances=[a])).json["shift_report_id"]
-    assert (summ(db_session, first), summ(db_session, second)) == ([D("1250.00")], [D("1100.00")])
+    assert (payroll(db_session, first), payroll(db_session, second)) == (D("1250.00"), D("1100.00"))
+    assert summ(db_session, first) == summ(db_session, second) == [D("1000.00")]
 
 
 def test_edit_replaces_selection_and_keeps_saved_rates(client, jwt_token_admin, db_session, add_allowance, seed_user, seed_project, work_line):
@@ -324,15 +336,17 @@ def test_edit_replaces_selection_and_keeps_saved_rates(client, jwt_token_admin, 
     response = client.patch(f"/shift_reports/{shift_id}/edit", json={"allowances": [a, b]}, headers=headers)
     assert response.status_code == 200, response.json
     # A keeps its saved 25%, B is new and snapshotted now: 1000 + 250 + 200.
-    assert summ(db_session, shift_id) == [D("1450.00")]
-    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None), ("B", "percentage", D("20"), None)]
+    assert payroll(db_session, shift_id) == D("1450.00")
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("250.00")), ("B", "percentage", D("20"), D("200.00"))]
 
     assert client.patch(f"/shift_reports/{shift_id}/edit", json={"allowances": []}, headers=headers).status_code == 200
-    assert summ(db_session, shift_id) == [D("1000.00")]
+    assert payroll(db_session, shift_id) == D("1000.00")
     assert snapshots(db_session, shift_id) == []
     # Re-adding A now takes the current catalog rate (a new application).
     client.patch(f"/shift_reports/{shift_id}/edit", json={"allowances": [a]}, headers=headers)
-    assert summ(db_session, shift_id) == [D("1500.00")]
+    assert payroll(db_session, shift_id) == D("1500.00")
+    # No change of the selection ever touched the base lines.
+    assert summ(db_session, shift_id) == [D("1000.00")]
 
 
 def test_failed_edit_rolls_back_selection_and_amounts(client, jwt_token_admin, db_session, add_allowance, seed_user, seed_project, work_line):
@@ -340,8 +354,8 @@ def test_failed_edit_rolls_back_selection_and_amounts(client, jwt_token_admin, d
     shift_id = create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line, allowances=[a])).json["shift_report_id"]
     response = client.patch(f"/shift_reports/{shift_id}/edit", json={"allowances": [str(uuid4())]}, headers=auth(jwt_token_admin))
     assert response.status_code == 422
-    assert summ(db_session, shift_id) == [D("1250.00")]
-    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), None)]
+    assert summ(db_session, shift_id) == [D("1000.00")]
+    assert snapshots(db_session, shift_id) == [("A", "percentage", D("25"), D("250.00"))]
 
 
 def test_idempotent_replay_keeps_original_rates(client, jwt_token_admin, db_session, add_allowance, seed_user, seed_project, work_line):
@@ -353,7 +367,7 @@ def test_idempotent_replay_keeps_original_rates(client, jwt_token_admin, db_sess
     assert replay.status_code == 200
     assert replay.json["shift_report_id"] == first.json["shift_report_id"]
     assert db_session.query(ShiftReports).count() == 1
-    assert summ(db_session, first.json["shift_report_id"]) == [D("1250.00")]
+    assert payroll(db_session, first.json["shift_report_id"]) == D("1250.00")
     # A different allowance selection under the same key is another request.
     other = dict(payload, allowances=[])
     assert create(client, jwt_token_admin, other, key="ok-161-replay").status_code == 409
@@ -380,7 +394,7 @@ def shift_state(db_session, shift_id):
     shift = db_session.get(ShiftReports, UUID(shift_id))
     lines = summ(db_session, shift_id)
     shots = snapshots(db_session, shift_id)
-    fixed = sum((amount for *_, amount in shots if amount is not None), D(0))
+    fixed = sum((amount for *_, amount in shots), D(0))
     return {
         "project": shift.project, "flags": (shift.night_shift, shift.extreme_conditions),
         "snapshots": shots, "summ": lines, "payroll": sum(lines, D(0)) + fixed,
@@ -413,7 +427,7 @@ def test_move_keeps_allowances_available_on_destination_with_saved_rates(client,
     assert response.status_code == 200, response.json
     after = shift_state(db_session, m["shift"])
     assert after == {**before, "project": UUID(m["to"])}
-    assert after["snapshots"] == [("A", "percentage", D("25"), None), ("F", "fixed", D("500"), D("500.00"))]
+    assert after["snapshots"] == [("A", "percentage", D("25"), D("250.00")), ("F", "fixed", D("500"), D("500.00"))]
     assert after["payroll"] == D("1750.00")
 
 
@@ -449,8 +463,8 @@ def test_move_and_replace_allowances_in_one_request(client, jwt_token_admin, db_
     assert response.status_code == 200, response.json
     state = shift_state(db_session, m["shift"])
     assert state["project"] == UUID(m["to"])
-    assert state["snapshots"] == [("A", "percentage", D("25"), None), ("B", "percentage", D("20"), None)]
-    assert state["summ"] == [D("1450.00")]
+    assert state["snapshots"] == [("A", "percentage", D("25"), D("250.00")), ("B", "percentage", D("20"), D("200.00"))]
+    assert (state["summ"], state["payroll"]) == ([D("1000.00")], D("1450.00"))
 
 
 def test_move_with_invalid_replacement_changes_nothing(client, jwt_token_admin, db_session, add_allowance, seed_project, moving_shift):
@@ -498,31 +512,48 @@ def test_fixed_allowance_is_paid_once_per_shift_in_totals(client, jwt_token_admi
     for shift_id in (with_lines, no_lines):
         assert client.patch(f"/shift_reports/{shift_id}/sign", headers=headers).status_code == 200
 
-    # Lines carry only percentages; the fixed 500 is not split into them.
-    assert summ(db_session, with_lines) == [D("1100.00"), D("1100.00")]
-    assert snapshots(db_session, with_lines)[1] == ("Вахта", "fixed", D("500"), D("500.00"))
+    # Lines keep the base; neither the 10% nor the fixed 500 is split into them.
+    assert summ(db_session, with_lines) == [D("1000.00"), D("1000.00")]
+    assert snapshots(db_session, with_lines) == [("A", "percentage", D("10"), D("200.00")), ("Вахта", "fixed", D("500"), D("500.00"))]
     view = client.get(f"/shift_reports/{with_lines}/view", headers=headers).json["shift_report"]
-    assert (view["shift_report_details_sum"], view["shift_report_allowances_fixed_sum"]) == (2200.0, 500.0)
+    assert (
+        view["shift_report_details_sum"], view["shift_report_allowances_percentage_sum"],
+        view["shift_report_allowances_fixed_sum"], view["shift_report_allowances_sum"],
+        view["shift_report_payroll_sum"],
+    ) == (2000.0, 200.0, 500.0, 700.0, 2700.0)
     empty = client.get(f"/shift_reports/{no_lines}/view", headers=headers).json["shift_report"]
-    assert empty["shift_report_allowances_fixed_sum"] == 0
+    assert (empty["shift_report_allowances_fixed_sum"], empty["shift_report_payroll_sum"]) == (0, 0)
 
     project_id = UUID(seed_project["project_id"])
-    assert AllowancesManager().fixed_allowance_sums([project_id]) == {project_id: 500.0}
+    assert AllowancesManager().payroll_sums([project_id]) == {
+        project_id: {"base": D("2000.00"), "percentage": D("200.00"), "fixed": D("500.00")}
+    }
     grouped = ProjectsManager()._build_grouped_project_stats([(project_id, "P")], detailed=False)
-    assert grouped["total"]["shift_report_allowances_fixed_summ"] == 500.0
-    assert grouped["total"]["shift_report_details_summ"] == 2200.0
-    assert ProjectsManager().get_all_objects_stats()["total"]["shift_report_allowances_fixed_summ"] == 500.0
+    expected = {
+        "shift_report_details_summ": 2000.0,
+        "shift_report_payroll_base_summ": 2000.0,
+        "shift_report_allowances_percentage_summ": 200.0,
+        "shift_report_allowances_fixed_summ": 500.0,
+        "shift_report_allowances_summ": 700.0,
+        "shift_report_payroll_summ": 2700.0,
+    }
+    assert {key: grouped["total"][key] for key in expected} == expected
+    objects_total = ProjectsManager().get_all_objects_stats()["total"]
+    assert {key: objects_total[key] for key in expected} == expected
 
     rows = SQLAlchemyDocumentDataRepository().shifts(GenerationParameters(shift_report_id=UUID(with_lines)), None, None)
     printed = printable_shift(rows[0])
-    assert printed["shift_report_allowances_fixed_sum"] == D("500.00")
+    assert (
+        printed["shift_report_details_sum"], printed["shift_report_allowances_percentage_sum"],
+        printed["shift_report_allowances_fixed_sum"], printed["shift_report_payroll_sum"],
+    ) == (D("2000.00"), D("200.00"), D("500.00"), D("2700.00"))
     assert sorted(item["name"] for item in printed["allowances"]) == ["A", "Вахта"]
 
 
 def test_unsigned_fixed_allowance_is_not_in_statistics(client, jwt_token_admin, add_allowance, seed_user, seed_project, work_line):
     fixed = add_allowance("Вахта", "fixed", 500)
     create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line, allowances=[fixed]))
-    assert AllowancesManager().fixed_allowance_sums([UUID(seed_project["project_id"])]) == {}
+    assert AllowancesManager().payroll_sums([UUID(seed_project["project_id"])]) == {}
 
 
 # Concurrency
@@ -591,8 +622,12 @@ def test_swagger_documents_allowance_contracts(test_app):
     assert "allowances" in definitions["ShiftReportBulkCreate"]["properties"]
     assert "allowances" in definitions["ShiftReportEdit"]["properties"]
     assert "allowances" in definitions["ShiftReport"]["properties"]
-    assert "shift_report_allowances_fixed_summ" in definitions["WorkStatsSummary"]["properties"]
-    assert "shift_report_allowances_fixed_summ" not in definitions["WorkStatsItem"]["properties"]
+    for field in ("shift_report_allowances_fixed_summ", "shift_report_allowances_percentage_summ", "shift_report_payroll_summ"):
+        assert field in definitions["WorkStatsSummary"]["properties"]
+        assert field not in definitions["WorkStatsItem"]["properties"]
+        assert field in definitions["ProjectLeaderFactStats"]["properties"]
+    for field in ("shift_report_allowances_percentage_sum", "shift_report_payroll_sum"):
+        assert field in definitions["ShiftReport"]["properties"]
     assert "422" in spec["paths"]["/shift_reports/add"]["post"]["responses"]
 
 

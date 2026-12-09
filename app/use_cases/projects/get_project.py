@@ -32,6 +32,8 @@ class GetProjectStatsUseCase:
             "material_stats": self.repository.get_project_material_stats(
                 project_id
             ),
+            # Shift-level payroll of the whole project (allowances have no work).
+            "payroll": self.repository.get_project_payroll(project_id),
         }
 
 

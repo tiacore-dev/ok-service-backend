@@ -134,3 +134,76 @@ def test_upgrade_keeps_snapshots_and_downgrade_protects_history():
                 transaction.rollback()
     finally:
         engine.dispose()
+
+
+def test_amount_not_null_migration_refuses_unexpected_rows_and_keeps_them():
+    load_dotenv(ROOT / ".env")
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL is required")
+    script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
+    assert script.get_revision("20261214120000").down_revision == "20261213120000"
+    steps = [
+        _load("20261212120000_allowances"),
+        _load("20261213120000_employee_allowances"),
+    ]
+    not_null = _load("20261214120000_shift_allowance_amount_not_null")
+    engine = sa.create_engine(url)
+    try:
+        with engine.connect() as connection:
+            transaction = connection.begin()
+            try:
+                schema = f"test_allowance_amount_{uuid4().hex}"
+                connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+                connection.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
+                for ddl in (
+                    "CREATE TABLE users (user_id UUID PRIMARY KEY)",
+                    "CREATE TABLE projects (project_id UUID PRIMARY KEY)",
+                    "CREATE TABLE shift_reports (shift_report_id UUID PRIMARY KEY)",
+                    (
+                        "CREATE TABLE permission_types (permission_type_id UUID PRIMARY KEY,"
+                        " code VARCHAR NOT NULL UNIQUE, description VARCHAR)"
+                    ),
+                ):
+                    connection.exec_driver_sql(ddl)
+                for step in steps:
+                    _run(connection, step.upgrade)
+                user, shift, allowance = uuid4(), uuid4(), uuid4()
+                connection.execute(sa.text("INSERT INTO users VALUES (:id)"), {"id": user})
+                connection.execute(sa.text("INSERT INTO shift_reports VALUES (:id)"), {"id": shift})
+                connection.execute(
+                    sa.text(
+                        "INSERT INTO allowances (allowance_id, name, type, value, created_by)"
+                        " VALUES (:id, 'A', 'percentage', 25, :user)"
+                    ),
+                    {"id": allowance, "user": user},
+                )
+                # An intermediate-model snapshot: must block the upgrade, not vanish.
+                connection.execute(
+                    sa.text(
+                        "INSERT INTO shift_report_allowances (shift_report_allowance_id,"
+                        " shift_report_id, allowance_id, name, type, value, amount, created_by)"
+                        " VALUES (:id, :shift, :allowance, 'A', 'percentage', 25, NULL, :user)"
+                    ),
+                    {"id": uuid4(), "shift": shift, "allowance": allowance, "user": user},
+                )
+                count = sa.text("SELECT count(*) FROM shift_report_allowances")
+                with (
+                    pytest.raises(RuntimeError, match="percentage: 1 snapshots in 1 shifts"),
+                    connection.begin_nested(),
+                ):
+                    _run(connection, not_null.upgrade)
+                assert connection.execute(count).scalar() == 1
+
+                connection.execute(sa.text("UPDATE shift_report_allowances SET amount = 250"))
+                _run(connection, not_null.upgrade)
+                with pytest.raises(sa.exc.IntegrityError), connection.begin_nested():
+                    connection.execute(sa.text("UPDATE shift_report_allowances SET amount = NULL"))
+
+                _run(connection, not_null.downgrade)
+                connection.execute(sa.text("UPDATE shift_report_allowances SET amount = NULL"))
+                assert connection.execute(count).scalar() == 1
+            finally:
+                transaction.rollback()
+    finally:
+        engine.dispose()

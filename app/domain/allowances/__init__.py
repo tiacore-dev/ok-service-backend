@@ -159,13 +159,24 @@ def detail_payroll(
 ) -> Decimal:
     """Payroll of one work line, rounded half up to kopecks.
 
-    Every percentage is taken from the same base price, so they add up and
-    never compound: 1000 with +25% and +20% is 1450. The expression keeps the
-    shape of the legacy formula, so legacy shifts get exactly the old amount.
+    ``percentages`` are only the legacy ``night_shift``/``extreme_conditions``
+    flags. Catalog allowances never reach a line, so for them this is the
+    base earning ``price × quantity``.
+    Percentages add up from the same base and never compound.
     """
     price = price or Decimal(0)
     unit = price + sum((price * percent / 100 for percent in percentages), Decimal(0))
     return (unit * Decimal(quantity)).quantize(CENT, ROUND_HALF_UP)
+
+
+def percentage_amount(base: Decimal, value: Decimal) -> Decimal:
+    """Money of one percentage allowance: shift base payroll × value / 100.
+
+    Every percentage allowance of a shift takes the same base (the sum of its
+    already rounded work lines), so they never compound; each is rounded half
+    up to kopecks on its own.
+    """
+    return (Decimal(base) * Decimal(value) / 100).quantize(CENT, ROUND_HALF_UP)
 
 
 def fixed_amount(value: Decimal) -> Decimal:
@@ -173,11 +184,19 @@ def fixed_amount(value: Decimal) -> Decimal:
     return value.quantize(CENT, ROUND_HALF_UP)
 
 
-def shift_fixed_total(amounts: Iterable[Decimal | None], has_details: bool) -> Decimal:
-    """Fixed allowances count only for a shift with work lines (as in Plan Tuner).
+def shift_allowance_sums(
+    allowances: Iterable[tuple[str, Decimal]], has_details: bool
+) -> tuple[Decimal, Decimal]:
+    """(percentage, fixed) money of a shift from its snapshots' ``(type, amount)``.
 
-    Statistics mirror this rule in SQL: see ``fixed_allowance_sums``.
+    Allowances count only for a shift with work lines (as in Plan Tuner).
+    Statistics mirror this rule in SQL: see ``AllowancesManager._sums``.
     """
-    if not has_details:
-        return Decimal(0)
-    return sum((amount for amount in amounts if amount is not None), Decimal(0))
+    percentage = fixed = Decimal(0)
+    if has_details:
+        for type_, amount in allowances:
+            if type_ == FIXED:
+                fixed += amount
+            else:
+                percentage += amount
+    return percentage, fixed

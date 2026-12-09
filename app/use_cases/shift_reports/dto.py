@@ -50,6 +50,8 @@ class CreateShiftReportCommand:
     created_by: UUID | None = None
     places: tuple[UUID, ...] = ()
     allowances: tuple[UUID, ...] = ()
+    # Automatic allowances to skip for every created shift.
+    excluded_allowances: tuple[UUID, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

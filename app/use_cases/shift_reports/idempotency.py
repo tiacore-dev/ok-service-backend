@@ -36,7 +36,8 @@ def shift_report_idempotency(
 
 def _fingerprint(command: CreateShiftReportCommand) -> dict:
     data = asdict(command)
-    # No allowances hashes as before OK-161: retries across the release still match.
-    if not data["allowances"]:
-        del data["allowances"]
+    # Empty lists hash as before they existed: retries across the release still match.
+    for field in ("allowances", "excluded_allowances"):
+        if not data[field]:
+            del data[field]
     return data

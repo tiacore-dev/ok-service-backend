@@ -96,9 +96,9 @@ class ShiftReportRepository(ShiftReportBulkRepository, Protocol):
         self, shift_report_ids: Collection[UUID]
     ) -> dict[UUID, list[dict]]: ...
 
-    def get_fixed_allowance_sums(
+    def get_allowance_sums(
         self, shift_report_ids: Collection[UUID]
-    ) -> dict[UUID, Decimal]: ...
+    ) -> dict[UUID, dict[str, Decimal]]: ...
 
     def create_shift_report_detail(
         self, command: CreateShiftReportDetailPayload

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from decimal import Decimal
 from typing import Any, NotRequired, TypedDict, cast
 from uuid import UUID, uuid4
 
@@ -201,6 +202,7 @@ class ShiftReportCreatePayload(TypedDict):
     comment: NotRequired[str | None]
     places: NotRequired[list[UUID]]
     allowances: NotRequired[list[UUID]]
+    excluded_allowances: NotRequired[list[UUID]]
 
 
 class ShiftReportEditPayload(TypedDict, total=False):
@@ -366,18 +368,26 @@ def _abort_allowance_unavailable(error: AllowanceUnavailableError):
 
 
 def _with_allowances(payloads: list[dict[str, Any]], *, include_unsigned: bool) -> None:
-    """Add applied allowance snapshots and the fixed payroll part, in two queries."""
+    """Add allowance snapshots and the payroll breakdown, in two queries.
+
+    Payroll = shift_report_details_sum (base) + percentage + fixed allowances.
+    """
     ids = [UUID(str(item["shift_report_id"])) for item in payloads]
     repository = _repository()
     allowances = repository.get_shift_allowances(ids)
-    fixed = repository.get_fixed_allowance_sums(ids)
+    sums = repository.get_allowance_sums(ids)
     for payload, shift_report_id in zip(payloads, ids):
         payload["allowances"] = allowances.get(shift_report_id, [])
         # Same rows as shift_report_details_sum: signed only unless include_unsigned.
         counted = not payload.get("deleted") and (include_unsigned or payload.get("signed"))
-        payload["shift_report_allowances_fixed_sum"] = (
-            fixed.get(shift_report_id, 0) if counted else 0
-        )
+        parts = sums.get(shift_report_id, {}) if counted else {}
+        percentage = Decimal(parts.get("percentage", 0))
+        fixed = Decimal(parts.get("fixed", 0))
+        base = Decimal(str(payload.get("shift_report_details_sum") or 0))
+        payload["shift_report_allowances_percentage_sum"] = float(percentage)
+        payload["shift_report_allowances_fixed_sum"] = float(fixed)
+        payload["shift_report_allowances_sum"] = float(percentage + fixed)
+        payload["shift_report_payroll_sum"] = float(base + percentage + fixed)
 
 
 def _map_error(error: Exception):
@@ -439,6 +449,7 @@ def _create_command(data: dict[str, Any]) -> CreateShiftReportCommand:
         else None,
         places=tuple(data.get("places") or ()),
         allowances=tuple(data.get("allowances") or ()),
+        excluded_allowances=tuple(data.get("excluded_allowances") or ()),
     )
 
 

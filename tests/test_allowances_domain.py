@@ -13,7 +13,8 @@ from app.domain.allowances import (
     detail_payroll,
     fixed_amount,
     legacy_percentages,
-    shift_fixed_total,
+    percentage_amount,
+    shift_allowance_sums,
     validate_allowance,
 )
 from app.use_cases.shift_reports.dto import CreateShiftReportCommand, IdempotencyKey
@@ -66,8 +67,53 @@ def test_legacy_flags_give_exactly_the_pre_ok161_amount(night, extreme, price, q
 
 def test_fixed_amount_counts_once_and_only_with_work_lines():
     assert fixed_amount(D("500")) == D("500.00")
-    assert shift_fixed_total([D("500.00"), None, D("-100.00")], True) == D("400.00")
-    assert shift_fixed_total([D("500.00")], False) == D(0)
+    rows = [("fixed", D("500.00")), ("fixed", D("-100.00"))]
+    assert shift_allowance_sums(rows, True) == (D(0), D("400.00"))
+    assert shift_allowance_sums(rows, False) == (D(0), D(0))
+
+
+def test_shift_level_example_from_the_task():
+    """Lines 600 + 400; +25%, +20%, fixed +300 -> 1750; lines stay 600 and 400."""
+    lines = [detail_payroll(D("60"), D("10"), []), detail_payroll(D("40"), D("10"), [])]
+    assert lines == [D("600.00"), D("400.00")]
+    base = sum(lines, D(0))
+    rows = [
+        ("percentage", percentage_amount(base, D(25))),
+        ("percentage", percentage_amount(base, D(20))),
+        ("fixed", fixed_amount(D(300))),
+    ]
+    assert [amount for _, amount in rows] == [D("250.00"), D("200.00"), D("300.00")]
+    percentage, fixed = shift_allowance_sums(rows, True)
+    assert (percentage, fixed, base + percentage + fixed) == (
+        D("450.00"), D("300.00"), D("1750.00")
+    )
+
+
+@pytest.mark.parametrize(
+    ("base", "value", "expected"),
+    [
+        (D("1000.00"), D(-10), D("-100.00")),  # negative allowance
+        (D("0.10"), D(5), D("0.01")),  # 0.005 -> half up
+        (D("-0.10"), D(5), D("-0.01")),  # half away from zero
+        (D("333.33"), D("12.345678"), D("41.15")),  # 41.15259... 6-digit rate
+        (D("0"), D(25), D("0.00")),  # no lines
+    ],
+)
+def test_percentage_amount_rounds_each_allowance_to_kopecks(base, value, expected):
+    assert percentage_amount(base, value) == expected
+
+
+def test_percentages_do_not_compound():
+    base = D("1000.00")
+    rows = [("percentage", percentage_amount(base, v)) for v in (D(25), D(25))]
+    assert shift_allowance_sums(rows, True) == (D("500.00"), D(0))
+
+
+def test_fractional_quantity_base_is_rounded_per_line_before_percentages():
+    # 0.333 × 1.5 = 0.4995 -> 0.50 per line; percentage from the rounded base.
+    base = detail_payroll(D("0.333"), D("1.5"), []) * 3
+    assert base == D("1.50")
+    assert percentage_amount(base, D(10)) == D("0.15")
 
 
 @pytest.mark.parametrize(
@@ -96,7 +142,7 @@ def test_idempotency_hash_without_allowances_matches_pre_ok161_requests():
     command = _command()
     key = IdempotencyKey("user:1", "key")
     old_payload = asdict(command)
-    del old_payload["allowances"]
+    del old_payload["allowances"], old_payload["excluded_allowances"]
     old_hash = hashlib.sha256(
         json.dumps([old_payload], default=str, sort_keys=True).encode()
     ).hexdigest()
@@ -110,6 +156,16 @@ def test_idempotency_hash_includes_allowance_selection():
     with_allowance = CreateShiftReportCommand(**{**asdict(command), "allowances": with_allowance.allowances})
     first = shift_report_idempotency("op", key, [command])
     second = shift_report_idempotency("op", key, [with_allowance])
+    assert first is not None and second is not None
+    assert first.request_hash != second.request_hash
+
+
+def test_idempotency_hash_includes_excluded_allowances():
+    key = IdempotencyKey("user:1", "key")
+    command = _command()
+    excluded = CreateShiftReportCommand(**{**asdict(command), "excluded_allowances": (uuid4(),)})
+    first = shift_report_idempotency("op", key, [command])
+    second = shift_report_idempotency("op", key, [excluded])
     assert first is not None and second is not None
     assert first.request_hash != second.request_hash
 

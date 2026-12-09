@@ -50,11 +50,19 @@ def monthly_stats(value):
             "shift_report_details_quantity": value,
             "shift_report_details_summ": value * 100,
             "shift_report_details_summ_by_estimate": value * 120,
+            "shift_report_allowances_percentage_summ": value * 25,
+            "shift_report_allowances_fixed_summ": value * 3,
+            "shift_report_allowances_summ": value * 28,
+            "shift_report_payroll_summ": value * 128,
         },
         "2026-10": {
             "shift_report_details_quantity": 0,
             "shift_report_details_summ": 0,
             "shift_report_details_summ_by_estimate": 0,
+            "shift_report_allowances_percentage_summ": 0,
+            "shift_report_allowances_fixed_summ": 0,
+            "shift_report_allowances_summ": 0,
+            "shift_report_payroll_summ": 0,
         },
     }
 

@@ -33,8 +33,30 @@ from app.domain.project_materials.policies import (
 from app.domain.projects import ProjectStatus, ProjectValidationError
 
 logger = logging.getLogger("ok_service")
-# OK-161: fixed allowances are paid once per shift, outside any work line.
-FIXED_ALLOWANCES_FIELD = "shift_report_allowances_fixed_summ"
+# Shift-level payroll (OK-161/162): allowances are paid per shift, outside any
+# work line, so they are summed per shift selection, never per work.
+PAYROLL_FIELDS = (
+    "shift_report_payroll_base_summ",
+    "shift_report_allowances_percentage_summ",
+    "shift_report_allowances_fixed_summ",
+    "shift_report_allowances_summ",
+    "shift_report_payroll_summ",
+)
+LEADER_PAYROLL_FIELDS = PAYROLL_FIELDS[1:]  # base = shift_report_details_summ there
+
+
+def payroll_fields(parts: dict[str, Decimal] | None) -> dict[str, float | None]:
+    """Stat fields from ``AllowancesManager`` parts; ``None`` parts → all None."""
+    if parts is None:
+        return {field: None for field in PAYROLL_FIELDS}
+    allowances = parts["percentage"] + parts["fixed"]
+    return {
+        "shift_report_payroll_base_summ": float(parts["base"]),
+        "shift_report_allowances_percentage_summ": float(parts["percentage"]),
+        "shift_report_allowances_fixed_summ": float(parts["fixed"]),
+        "shift_report_allowances_summ": float(allowances),
+        "shift_report_payroll_summ": float(parts["base"] + allowances),
+    }
 
 STATISTICS_TIMEZONE = ZoneInfo("Asia/Novosibirsk")
 
@@ -648,18 +670,18 @@ class ProjectsManager(BaseDBManager):
             )
             project_ids = [project_id for project_id, _ in projects]
             stats_by_project = self.get_project_stats_many(project_ids)
-            fixed = AllowancesManager().fixed_allowance_sums(project_ids)
+            payroll = AllowancesManager().payroll_sums(project_ids)
             by_object = {object_id: [] for object_id, _ in objects}
-            fixed_by_object = {object_id: [] for object_id, _ in objects}
+            payroll_by_object = {object_id: [] for object_id, _ in objects}
             for project_id, object_id in projects:
                 by_object[object_id].append(stats_by_project.get(project_id, {}))
-                fixed_by_object[object_id].append(fixed.get(project_id))
+                payroll_by_object[object_id].append(payroll.get(project_id))
 
             items = []
             total = {field: None for field in self._stat_summary_fields()}
             for object_id, name in objects:
                 summary = self._summarize_stats_maps(
-                    by_object[object_id], fixed_by_object[object_id]
+                    by_object[object_id], payroll_by_object[object_id]
                 )
                 self._merge_stats_summary(total, summary)
                 items.append(
@@ -763,6 +785,27 @@ class ProjectsManager(BaseDBManager):
                         },
                     )
 
+                # Shift-level allowances: aggregated apart from the lines (no join
+                # multiplication); payroll = details summ + allowances.
+                day_filters = []
+                if date_from is not None:
+                    day_filters.append(ShiftReports.date >= date_from)
+                if date_to is not None:
+                    day_filters.append(ShiftReports.date <= date_to)
+                for (project_id, report_date), parts in (
+                    AllowancesManager()
+                    .payroll_sums_by_day(project_ids, *day_filters)
+                    .items()
+                ):
+                    month = self._month_key(report_date)
+                    month_keys.add(month)
+                    stats = by_project[project_id].setdefault(
+                        month, self._empty_fact_stats()
+                    )
+                    fields = payroll_fields(parts)
+                    for field in LEADER_PAYROLL_FIELDS[:-1]:
+                        stats[field] += fields[field]
+
                 material_query = (
                     session.query(
                         ShiftReports.project,
@@ -817,6 +860,13 @@ class ProjectsManager(BaseDBManager):
                     )
 
             ordered_months = sorted(month_keys)
+            for months in by_project.values():
+                # Lines (the base) are in shift_report_details_summ already.
+                for stats in months.values():
+                    stats["shift_report_payroll_summ"] = (
+                        stats["shift_report_details_summ"]
+                        + stats["shift_report_allowances_summ"]
+                    )
             for project_id in by_project:
                 by_project[project_id] = {
                     month: by_project[project_id].get(month, self._empty_fact_stats())
@@ -888,15 +938,12 @@ class ProjectsManager(BaseDBManager):
             "shift_report_details_quantity",
             "shift_report_details_summ",
             "shift_report_details_summ_by_estimate",
+            *LEADER_PAYROLL_FIELDS,
         )
 
-    @staticmethod
-    def _empty_fact_stats():
-        return {
-            "shift_report_details_quantity": 0.0,
-            "shift_report_details_summ": 0.0,
-            "shift_report_details_summ_by_estimate": 0.0,
-        }
+    @classmethod
+    def _empty_fact_stats(cls):
+        return dict.fromkeys(cls._leader_fact_stat_fields(), 0.0)
 
     @staticmethod
     def _empty_material_fact_stats():
@@ -953,14 +1000,14 @@ class ProjectsManager(BaseDBManager):
             total = {field: None for field in self._stat_summary_fields()}
         project_ids = [project_id for project_id, _ in projects]
         stats_by_project = self.get_project_stats_many(project_ids)
-        # Detailed stats are per work; shift-level fixed allowances have no work.
-        fixed = {} if detailed else AllowancesManager().fixed_allowance_sums(project_ids)
+        # Detailed stats are per work; shift-level allowances have no work.
+        payroll = {} if detailed else AllowancesManager().payroll_sums(project_ids)
         for project_id, name in projects:
             stats = stats_by_project.get(project_id, {})
             value = (
                 stats
                 if detailed
-                else self._summarize_project_stats(stats, fixed.get(project_id))
+                else self._summarize_project_stats(stats, payroll.get(project_id))
             )
             project_stats.append(
                 {"project_id": str(project_id), "name": name, "stats": value}
@@ -995,31 +1042,35 @@ class ProjectsManager(BaseDBManager):
             "presented_summ",
             "accepted_quantity",
             "accepted_summ",
-            FIXED_ALLOWANCES_FIELD,
+            *PAYROLL_FIELDS,
         )
 
     @classmethod
-    def _summarize_project_stats(cls, stats, fixed_allowances=None):
-        """Sum per-work stats; fixed allowances come per project (OK-161)."""
+    def _summarize_project_stats(cls, stats, payroll=None):
+        """Sum per-work stats; payroll comes per project from its shifts.
+
+        ``payroll``: ``AllowancesManager.payroll_sums`` parts of the project,
+        ``None`` when it has no counted shift with work lines.
+        """
         fields = cls._stat_summary_fields()
-        summary = {field: None for field in fields}
+        summary: dict[str, float | None] = {field: None for field in fields}
         for item in stats.values():
             for field in fields:
                 value = item.get(field)
                 if value is not None:
                     summary[field] = (summary[field] or 0) + value
-        summary[FIXED_ALLOWANCES_FIELD] = fixed_allowances
+        summary.update(payroll_fields(payroll))
         return summary
 
     @classmethod
-    def _summarize_stats_maps(cls, stats_maps, fixed_allowances=None):
+    def _summarize_stats_maps(cls, stats_maps, payrolls=None):
         summary = {field: None for field in cls._stat_summary_fields()}
-        fixed = list(fixed_allowances) if fixed_allowances is not None else []
+        payrolls = list(payrolls) if payrolls is not None else []
         for index, stats in enumerate(stats_maps):
             cls._merge_stats_summary(
                 summary,
                 cls._summarize_project_stats(
-                    stats, fixed[index] if index < len(fixed) else None
+                    stats, payrolls[index] if index < len(payrolls) else None
                 ),
             )
         return summary

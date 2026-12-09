@@ -3,6 +3,7 @@
 import json
 import os
 from decimal import Decimal
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -97,10 +98,13 @@ def progress_db(monkeypatch):
             material = Materials(name="Material", created_by=user_id)
             # More objects than one UI page; names sort as "Object 00".."Object 11".
             objects = [
-                Objects(name=f"Object {index:02}", created_by=user_id)
+                Objects(
+                    name=f"Object {index:02}",
+                    created_by=user_id,
+                    status="active" if index == 0 else None,
+                )
                 for index in range(UI_PAGE + 2)
             ]
-            objects[0].status = "active"
             deleted_object = Objects(name="Deleted", created_by=user_id, deleted=True)
             session.add_all([work, material, *objects, deleted_object])
             session.flush()
@@ -234,13 +238,13 @@ def screen():
 def test_full_selection_matches_work_progress_screen(progress_db):
     data = build()
     assert json.loads(json.dumps(data, allow_nan=False)) == data
-    page = screen().get_all_objects_stats(
+    page: dict[str, Any] = screen().get_all_objects_stats(
         ObjectStatsListQuery(offset=0, limit=UI_PAGE, search=None)
     )
     assert len(page["objects"]) == UI_PAGE
     # The document covers every object of the selection, not just the first page.
     assert len(data["objects"]) == page["total_count"] == UI_PAGE + 2
-    full = screen().get_all_objects_stats(
+    full: dict[str, Any] = screen().get_all_objects_stats(
         ObjectStatsListQuery(offset=0, limit=1000, search=None)
     )
     assert data["total"] == full["total"]
@@ -254,7 +258,7 @@ def test_full_selection_matches_work_progress_screen(progress_db):
     ]
     assert data["objects"][-1]["stats"]["shift_report_details_quantity"] == 4
     for obj in data["objects"]:
-        detail = screen().get_object_stats(UUID(obj["object_id"]))
+        detail: dict[str, Any] = screen().get_object_stats(UUID(obj["object_id"]))
         assert [(p["project_id"], p["name"], p["stats"]) for p in obj["projects"]] == [
             (p["project_id"], p["name"], p["stats"]) for p in detail["projects"]
         ]
@@ -282,7 +286,12 @@ def test_project_hierarchy_statuses_payroll_and_separate_sections(progress_db):
         "presented_summ": 7,
         "accepted_quantity": 2,
         "accepted_summ": 7,
-        "shift_report_allowances_fixed_summ": None,  # OK-161: no allowances here
+        # Shift-level payroll of signed shifts: base lines, no allowances here.
+        "shift_report_payroll_base_summ": 100,
+        "shift_report_allowances_percentage_summ": 0,
+        "shift_report_allowances_fixed_summ": 0,
+        "shift_report_allowances_summ": 0,
+        "shift_report_payroll_summ": 100,
     }
     assert active["material_totals"] == {
         "project_material_quantity": 10,

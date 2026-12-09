@@ -55,7 +55,9 @@ class CreateShiftReportUseCase:
             raise ShiftReportForbiddenError(
                 "Only admin, manager, and project leader can set short_shift"
             )
-        if command.allowances and actor.role not in ALLOWANCE_EDITOR_ROLES:
+        if (
+            command.allowances or command.excluded_allowances
+        ) and actor.role not in ALLOWANCE_EDITOR_ROLES:
             raise ShiftReportForbiddenError(
                 "Only admin, manager, and project leader can set allowances"
             )
@@ -74,4 +76,5 @@ class CreateShiftReportUseCase:
             created_by=actor.user_id,
             places=tuple(sorted(set(command.places))),
             allowances=tuple(sorted(set(command.allowances))),
+            excluded_allowances=tuple(sorted(set(command.excluded_allowances))),
         )

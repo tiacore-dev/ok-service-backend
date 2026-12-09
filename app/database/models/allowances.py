@@ -110,8 +110,8 @@ class ShiftReportAllowances(Base):
     name = Column(String(255), nullable=False)
     type = Column(String(20), nullable=False)
     value = Column(Numeric(18, 6), nullable=False)
-    # Fixed allowances only: the money added once to the shift payroll.
-    amount = Column(Numeric(10, 2), nullable=True)
+    # Shift-level money of the allowance: fixed value, or percentage of the line sum.
+    amount = Column(Numeric(10, 2), nullable=False)
     # OK-162: 'automatic' when taken from an employee allowance period at creation.
     source = Column(String(10), nullable=False, default="manual", server_default="manual")
     created_at = Column(

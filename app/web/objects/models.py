@@ -93,6 +93,32 @@ object_all_response = Model(
     },
 )
 
+# Shift-level payroll of signed, not deleted shifts (OK-161/162). Allowances
+# count only for shifts with work lines; null when there are no such shifts.
+payroll_summary_fields = {
+    "shift_report_payroll_base_summ": fields.Float(
+        allow_null=True,
+        description=(
+            "Base payroll: all work lines of the shifts, works outside the plan "
+            "included (shift_report_details_summ counts planned works only)"
+        ),
+    ),
+    "shift_report_allowances_percentage_summ": fields.Float(
+        allow_null=True,
+        description="Percentage allowances, each from its shift's base payroll",
+    ),
+    "shift_report_allowances_fixed_summ": fields.Float(
+        allow_null=True, description="Fixed allowances, once per shift"
+    ),
+    "shift_report_allowances_summ": fields.Float(
+        allow_null=True, description="Percentage + fixed allowances"
+    ),
+    "shift_report_payroll_summ": fields.Float(
+        allow_null=True,
+        description="Payroll = shift_report_payroll_base_summ + shift_report_allowances_summ",
+    ),
+}
+
 work_stats_summary_model = Model(
     "WorkStatsSummary",
     {
@@ -105,13 +131,7 @@ work_stats_summary_model = Model(
         "presented_summ": fields.Float(allow_null=True),
         "accepted_quantity": fields.Float(allow_null=True),
         "accepted_summ": fields.Float(allow_null=True),
-        "shift_report_allowances_fixed_summ": fields.Float(
-            allow_null=True,
-            description=(
-                "OK-161: fixed allowances of signed shifts with work lines, paid once per "
-                "shift outside any work. Payroll = shift_report_details_summ + this."
-            ),
-        ),
+        **payroll_summary_fields,
     },
 )
 material_stats_summary_model = Model(
@@ -134,10 +154,10 @@ work_stats_item_model = Model(
     "WorkStatsItem",
     {
         **{
-            # Per-work rows: fixed allowances belong to shifts, not to works.
+            # Per-work rows: allowances belong to shifts, not to works.
             name: field
             for name, field in work_stats_summary_model.items()
-            if name != "shift_report_allowances_fixed_summ"
+            if name not in payroll_summary_fields
         },
         "project_work_name": fields.String(allow_null=True),
     },
@@ -238,6 +258,19 @@ project_leader_fact_item = Model(
         "shift_report_details_quantity": fields.Float(required=True),
         "shift_report_details_summ": fields.Float(required=True),
         "shift_report_details_summ_by_estimate": fields.Float(required=True),
+        "shift_report_allowances_percentage_summ": fields.Float(
+            required=True, description="Shift-level percentage allowances"
+        ),
+        "shift_report_allowances_fixed_summ": fields.Float(
+            required=True, description="Fixed allowances, once per shift"
+        ),
+        "shift_report_allowances_summ": fields.Float(
+            required=True, description="Percentage + fixed allowances"
+        ),
+        "shift_report_payroll_summ": fields.Float(
+            required=True,
+            description="Payroll = shift_report_details_summ + shift_report_allowances_summ",
+        ),
     },
 )
 project_leader_material_fact_item = Model(

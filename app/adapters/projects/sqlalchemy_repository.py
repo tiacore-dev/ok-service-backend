@@ -10,7 +10,8 @@ from app.adapters.statistics import (
     merge_material_stats,
     summarize_material_stats,
 )
-from app.database.managers.projects_managers import ProjectsManager
+from app.database.managers.allowances_manager import AllowancesManager
+from app.database.managers.projects_managers import ProjectsManager, payroll_fields
 from app.domain.projects import Project, ProjectStatus
 from app.use_cases.projects.dto import ProjectActor, ProjectListQuery, ProjectStatsMap
 from app.use_cases.projects.dto import ProjectLeaderStatsListQuery
@@ -104,6 +105,9 @@ class SQLAlchemyProjectRepository(ProjectRepository):
         if self.material_statistics is None:
             return {}
         return self.material_statistics.get_project_material_stats(project_id)
+
+    def get_project_payroll(self, project_id: UUID) -> dict[str, float | None]:
+        return payroll_fields(AllowancesManager().payroll_sums([project_id]).get(project_id))
 
     def _add_material_statistics(
         self, payload: dict[str, object], *, detailed: bool
