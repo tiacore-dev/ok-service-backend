@@ -48,3 +48,37 @@ class ProjectAllowancesSchema(Schema):
         unknown = "exclude"
 
     allowance_ids = fields.List(fields.UUID(), required=True)
+
+
+# OK-162: employee allowance periods. Dates are epoch ms (docs/time-contract.md).
+
+
+class EmployeeAllowanceCreateSchema(Schema):
+    class Meta:
+        unknown = "exclude"
+
+    user = fields.UUID(required=True, error_messages={"required": "Field 'user' is required."})
+    allowance_id = fields.UUID(required=True)
+    start_date = fields.Int(required=True, strict=True)
+    end_date = fields.Int(required=True, strict=True)
+
+
+class EmployeeAllowanceEditSchema(Schema):
+    class Meta:
+        unknown = "exclude"
+
+    start_date = fields.Int(required=False, strict=True)
+    end_date = fields.Int(required=False, strict=True)
+
+
+class EmployeeAllowanceFilterSchema(Schema):
+    class Meta:
+        unknown = "exclude"
+
+    offset = fields.Int(required=False, load_default=0, validate=validate.Range(min=0))
+    limit = fields.Int(required=False, load_default=1000, validate=validate.Range(min=1))
+    user = fields.UUID(required=False)
+    allowance_id = fields.UUID(required=False)
+    cancelled = fields.Boolean(required=False)
+    date_from = fields.Int(required=False)
+    date_to = fields.Int(required=False)

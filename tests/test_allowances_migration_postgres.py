@@ -25,9 +25,12 @@ def _migration():
     return module
 
 
-def test_single_head_after_work_progress_template():
+def test_migration_stays_in_the_single_head_chain_after_work_progress_template():
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert script.get_heads() == ["20261212120000"]
+    heads = script.get_heads()
+    assert len(heads) == 1
+    chain = {revision.revision for revision in script.walk_revisions("base", heads[0])}
+    assert "20261212120000" in chain
     assert script.get_revision("20261212120000").down_revision == "20261211120000"
 
 

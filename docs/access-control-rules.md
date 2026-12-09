@@ -106,6 +106,28 @@ endpoint будут получать `403`.
 `allowances-*` зарегистрированы и никому не выданы. Подробно:
 [allowances.md](./allowances.md).
 
+### Надбавки сотрудникам на период (OK-162)
+
+| Действие | admin | manager | project-leader | user | API-ключ |
+|---|---|---|---|---|---|
+| `POST /employee_allowances/add` | да | да | да | 403 | `employee-allowances-create` |
+| `GET /employee_allowances/{id}/view` | да | да | да | 403 | `employee-allowances-view` |
+| `GET /employee_allowances/all` | да | да | да | 403 | `employee-allowances-list` |
+| `PATCH /employee_allowances/{id}/edit` | да | да | да | 403 | `employee-allowances-edit` |
+| `PATCH /employee_allowances/{id}/cancel` | да | да | да | 403 | `employee-allowances-cancel` |
+
+Декоратор `admin_manager_or_project_leader_required`. Ограничений
+видимости сотрудников по ролям в сервисе нет, поэтому назначения любого
+сотрудника доступны всем трём ролям; новой модели владения нет. Отмена —
+логическая (`cancelled = true`), удаления нет. Справочник надбавок и
+доступность по спецификациям (OK-161) по-прежнему только `admin`.
+
+Права API-ключей — по одному на маршрут, зарегистрированы и никому не
+выданы. Автоматическое применение надбавки при создании смены не требует
+прав и не даёт права выбирать надбавки вручную: поле `allowances` смены
+по-прежнему только для `admin`, `manager`, `project-leader`. Права на
+создание и правку смен не менялись.
+
 ### Материалы project
 
 `project_materials` добавлять, редактировать и удалять могут `admin`, `manager`

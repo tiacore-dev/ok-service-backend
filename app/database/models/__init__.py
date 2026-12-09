@@ -1,4 +1,5 @@
 from .allowances import Allowances as Allowances
+from .allowances import EmployeeAllowances as EmployeeAllowances
 from .allowances import ProjectAllowances as ProjectAllowances
 from .allowances import ShiftReportAllowances as ShiftReportAllowances
 from .api_keys import ApiKeys as ApiKeys

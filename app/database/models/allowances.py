@@ -7,6 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     ForeignKey,
+    Index,
     Numeric,
     String,
     UniqueConstraint,
@@ -87,6 +88,9 @@ class ShiftReportAllowances(Base):
         CheckConstraint(
             "type IN ('percentage', 'fixed')", name="ck_shift_report_allowances_type"
         ),
+        CheckConstraint(
+            "source IN ('manual', 'automatic')", name="ck_shift_report_allowances_source"
+        ),
     )
 
     shift_report_allowance_id = Column(
@@ -108,6 +112,8 @@ class ShiftReportAllowances(Base):
     value = Column(Numeric(18, 6), nullable=False)
     # Fixed allowances only: the money added once to the shift payroll.
     amount = Column(Numeric(10, 2), nullable=True)
+    # OK-162: 'automatic' when taken from an employee allowance period at creation.
+    source = Column(String(10), nullable=False, default="manual", server_default="manual")
     created_at = Column(
         BigInteger, default=utc_epoch_milliseconds, server_default=_NOW_MS, nullable=False
     )
@@ -122,4 +128,37 @@ class ShiftReportAllowances(Base):
             "type": self.type,
             "value": self.value,
             "amount": self.amount,
+            "source": self.source,
         }
+
+
+class EmployeeAllowances(Base):
+    """Catalog allowance assigned to an employee for a date period (OK-162).
+
+    No rate here: new shifts snapshot the current catalog row. Cancelled rows
+    are kept as history and never deleted.
+    """
+
+    __tablename__ = "employee_allowances"
+    __table_args__ = (
+        CheckConstraint("start_date <= end_date", name="ck_employee_allowances_period"),
+        Index("ix_employee_allowances_user_period", "user_id", "start_date", "end_date"),
+    )
+
+    employee_allowance_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False)
+    allowance_id = Column(
+        UUID(as_uuid=True), ForeignKey("allowances.allowance_id"), nullable=False, index=True
+    )
+    # Epoch ms like leaves; matched by Asia/Novosibirsk business day, inclusive.
+    start_date = Column(BigInteger, nullable=False)
+    end_date = Column(BigInteger, nullable=False)
+    cancelled = Column(Boolean, nullable=False, default=False, server_default="false")
+    cancelled_at = Column(BigInteger, nullable=True)
+    cancelled_by = Column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=True)
+    created_at = Column(
+        BigInteger, default=utc_epoch_milliseconds, server_default=_NOW_MS, nullable=False
+    )
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False)
+    updated_at = Column(BigInteger, nullable=True)
+    updated_by = Column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=True)

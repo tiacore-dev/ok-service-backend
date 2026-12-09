@@ -112,3 +112,44 @@ def test_idempotency_hash_includes_allowance_selection():
     second = shift_report_idempotency("op", key, [with_allowance])
     assert first is not None and second is not None
     assert first.request_hash != second.request_hash
+
+
+# OK-162: employee allowance periods
+
+
+def _period(start, end):
+    from uuid import uuid4
+
+    from app.domain.allowances import EmployeeAllowance
+
+    return EmployeeAllowance(
+        employee_allowance_id=uuid4(), user_id=uuid4(), allowance_id=uuid4(),
+        start_date=start, end_date=end, created_by=uuid4(), created_at=0,
+    )
+
+
+def test_single_day_period_is_valid():
+    assert _period(5, 5).start_date == 5
+
+
+@pytest.mark.parametrize(("start", "end"), [(6, 5), (True, 5), ("1", 5), (1, None)])
+def test_invalid_period_is_rejected(start, end):
+    from app.domain.allowances import AllowanceValidationError
+
+    with pytest.raises(AllowanceValidationError):
+        _period(start, end)
+
+
+def test_automatic_legacy_conflict_is_a_legacy_conflict():
+    from uuid import uuid4
+
+    from app.domain.allowances import (
+        AutomaticAllowanceLegacyConflictError,
+        LegacyModifierConflictError,
+    )
+
+    allowance = uuid4()
+    error = AutomaticAllowanceLegacyConflictError([allowance, allowance])
+    assert isinstance(error, LegacyModifierConflictError)  # same 409 mapping
+    assert error.allowance_ids == (allowance,)
+    assert str(allowance) in str(error)

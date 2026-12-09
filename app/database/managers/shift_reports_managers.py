@@ -374,11 +374,15 @@ class ShiftReportsManager(ShiftManager):
                 session.add(new_report)
                 session.flush()  # Генерирует shift_report_id без коммита
                 # Snapshots first: the details below are priced with them.
+                # OK-162: per employee and shift day, under the employee lock above.
                 AllowancesManager.apply_to_shift(
                     session,
                     new_report,
                     data.get("allowances") or (),
                     shift_report_data["created_by"],
+                    automatic=AllowancesManager.automatic_allowance_ids(
+                        session, new_report
+                    ),
                 )
 
                 # 2. Создаем `shift_report_details`, если есть

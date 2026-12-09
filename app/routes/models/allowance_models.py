@@ -89,3 +89,90 @@ allowance_filter_parser.add_argument("is_active", type=bool, help="true: active,
 allowance_filter_parser.add_argument(
     "project_id", type=str, help="Only allowances available for this project (specification)"
 )
+
+# OK-162: employee allowance periods.
+
+employee_allowance_create_model = Model(
+    "EmployeeAllowanceCreate",
+    {
+        "user": fields.String(required=True, format="uuid", description="Employee (not deleted)"),
+        "allowance_id": fields.String(required=True, format="uuid", description="Active catalog allowance"),
+        "start_date": fields.Integer(
+            required=True, example=1796058000000,
+            description="Unix epoch ms; first business day (Asia/Novosibirsk), inclusive",
+        ),
+        "end_date": fields.Integer(
+            required=True, example=1796403600000,
+            description="Unix epoch ms; last business day (Asia/Novosibirsk), inclusive; >= start_date",
+        ),
+    },
+)
+
+employee_allowance_edit_model = Model(
+    "EmployeeAllowanceEdit",
+    {
+        "start_date": fields.Integer(required=False, description="Unix epoch ms"),
+        "end_date": fields.Integer(required=False, description="Unix epoch ms"),
+    },
+)
+
+employee_allowance_model = Model(
+    "EmployeeAllowance",
+    {
+        "employee_allowance_id": fields.String(required=True),
+        "user": fields.String(required=True, description="Employee id"),
+        "user_name": fields.String(required=True),
+        "allowance_id": fields.String(required=True),
+        "start_date": fields.Integer(required=True, description="Unix epoch ms, inclusive day"),
+        "end_date": fields.Integer(required=True, description="Unix epoch ms, inclusive day"),
+        "cancelled": fields.Boolean(required=True),
+        "cancelled_at": fields.Integer(required=False, allow_null=True),
+        "cancelled_by": fields.String(required=False, allow_null=True),
+        "created_at": fields.Integer(required=True),
+        "created_by": fields.String(required=True),
+        "updated_at": fields.Integer(required=False, allow_null=True),
+        "updated_by": fields.String(required=False, allow_null=True),
+        "allowance": fields.Nested(
+            allowance_model, required=True,
+            description="Current catalog row (name, type, current value, is_active)",
+        ),
+    },
+)
+
+# Error bodies go through the same marshal: null payload, field errors kept.
+_error_field = fields.Raw(description="Validation errors by field (400 only)")
+
+employee_allowance_response = Model(
+    "EmployeeAllowanceResponse",
+    {
+        "msg": fields.String(),
+        "employee_allowance": fields.Nested(
+            employee_allowance_model, allow_null=True, description="null on error"
+        ),
+        "error": _error_field,
+    },
+)
+
+employee_allowance_all_response = Model(
+    "EmployeeAllowanceAllResponse",
+    {
+        "msg": fields.String(),
+        "employee_allowances": fields.List(
+            fields.Nested(employee_allowance_model), description="null on error"
+        ),
+        "error": _error_field,
+    },
+)
+
+employee_allowance_filter_parser = reqparse.RequestParser()
+employee_allowance_filter_parser.add_argument("offset", type=int, default=0)
+employee_allowance_filter_parser.add_argument("limit", type=int, default=1000)
+employee_allowance_filter_parser.add_argument("user", type=str, help="Employee id")
+employee_allowance_filter_parser.add_argument("allowance_id", type=str)
+employee_allowance_filter_parser.add_argument("cancelled", type=bool, help="true: cancelled, false: in force")
+employee_allowance_filter_parser.add_argument(
+    "date_from", type=int, help="Epoch ms: periods ending on or after it (overlap, as in /leaves/all)"
+)
+employee_allowance_filter_parser.add_argument(
+    "date_to", type=int, help="Epoch ms: periods starting on or before it"
+)

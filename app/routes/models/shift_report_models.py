@@ -44,7 +44,9 @@ for _model in (shift_report_create_model, shift_report_bulk_create_model):
         description=(
             "OK-161: active allowances available for the project; the same set is "
             "applied to every created shift. Duplicates are ignored. Cannot be "
-            "combined with night_shift or extreme_conditions."
+            "combined with night_shift or extreme_conditions. OK-162: allowances "
+            "assigned to each employee for the shift date are added automatically "
+            "(once per allowance); omitted or [] does not disable them."
         ),
     )
 shift_report_bulk_msg_model = Model(
@@ -89,6 +91,14 @@ shift_report_allowance_model = Model(
             required=False,
             allow_null=True,
             description="Fixed allowances: money added once to the shift payroll; null for percentage",
+        ),
+        "source": fields.String(
+            required=False,
+            enum=["manual", "automatic"],
+            description=(
+                "OK-162: automatic = taken from an employee allowance period when the "
+                "shift was created; manual = selected by the client (all OK-161 snapshots)"
+            ),
         ),
     },
 )

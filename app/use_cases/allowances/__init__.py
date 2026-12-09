@@ -1,4 +1,4 @@
-"""Allowance catalog and specification availability scenarios (OK-161)."""
+"""Allowance catalog, specification availability (OK-161) and employee periods (OK-162)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from app.domain.allowances import (
     Allowance,
     AllowanceNotFoundError,
     AllowanceValidationError,
+    EmployeeAllowance,
 )
 
 from ..time_utils import utc_epoch_milliseconds
@@ -107,10 +108,104 @@ class AllowanceUseCases:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class CreateEmployeeAllowanceCommand:
+    user_id: UUID
+    allowance_id: UUID
+    start_date: int
+    end_date: int
+    created_by: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateEmployeeAllowanceCommand:
+    employee_allowance_id: UUID
+    updated_by: UUID
+    start_date: int | None = None
+    end_date: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EmployeeAllowanceListQuery:
+    offset: int = 0
+    limit: int | None = 1000
+    user_id: UUID | None = None
+    allowance_id: UUID | None = None
+    cancelled: bool | None = None
+    date_from: int | None = None
+    date_to: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EmployeeAllowanceView:
+    """Assignment with its catalog allowance and employee name, read in one query."""
+
+    assignment: EmployeeAllowance
+    allowance: Allowance
+    user_name: str
+
+
+class EmployeeAllowanceRepository(Protocol):
+    def create(self, assignment: EmployeeAllowance) -> EmployeeAllowanceView: ...
+
+    def get(self, employee_allowance_id: UUID) -> EmployeeAllowanceView | None: ...
+
+    def update_period(self, command: UpdateEmployeeAllowanceCommand) -> EmployeeAllowanceView: ...
+
+    def cancel(self, employee_allowance_id: UUID, actor_id: UUID) -> EmployeeAllowanceView: ...
+
+    def list(self, query: EmployeeAllowanceListQuery) -> list[EmployeeAllowanceView]: ...
+
+
+@dataclass(slots=True)
+class EmployeeAllowanceUseCases:
+    """Allowance periods of employees; they never change already created shifts."""
+
+    repository: EmployeeAllowanceRepository
+
+    def create(self, command: CreateEmployeeAllowanceCommand) -> EmployeeAllowanceView:
+        # The entity validates the period; the repository checks employee and
+        # allowance under locks. Specification availability is checked per shift.
+        return self.repository.create(
+            EmployeeAllowance(
+                employee_allowance_id=uuid4(),
+                user_id=command.user_id,
+                allowance_id=command.allowance_id,
+                start_date=command.start_date,
+                end_date=command.end_date,
+                created_by=command.created_by,
+                created_at=utc_epoch_milliseconds(),
+            )
+        )
+
+    def get(self, employee_allowance_id: UUID) -> EmployeeAllowanceView:
+        view = self.repository.get(employee_allowance_id)
+        if view is None:
+            raise AllowanceNotFoundError("Employee allowance not found")
+        return view
+
+    def list(self, query: EmployeeAllowanceListQuery) -> list[EmployeeAllowanceView]:
+        return self.repository.list(query)
+
+    def update(self, command: UpdateEmployeeAllowanceCommand) -> EmployeeAllowanceView:
+        if command.start_date is None and command.end_date is None:
+            raise AllowanceValidationError("Nothing to update: give start_date or end_date.")
+        return self.repository.update_period(command)
+
+    def cancel(self, employee_allowance_id: UUID, actor_id: UUID) -> EmployeeAllowanceView:
+        return self.repository.cancel(employee_allowance_id, actor_id)
+
+
 __all__ = [
     "AllowanceListQuery",
     "AllowanceRepository",
     "AllowanceUseCases",
     "CreateAllowanceCommand",
+    "CreateEmployeeAllowanceCommand",
+    "EmployeeAllowanceListQuery",
+    "EmployeeAllowanceRepository",
+    "EmployeeAllowanceUseCases",
+    "EmployeeAllowanceView",
     "UpdateAllowanceCommand",
+    "UpdateEmployeeAllowanceCommand",
 ]

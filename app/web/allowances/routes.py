@@ -12,9 +12,15 @@ from marshmallow import ValidationError
 
 from app.adapters.allowances import (
     SQLAlchemyAllowanceRepository,
+    SQLAlchemyEmployeeAllowanceRepository,
     allowance_entity_to_response,
+    employee_allowance_view_to_response,
 )
-from app.decorators import admin_required, api_key_or_jwt_required
+from app.decorators import (
+    admin_manager_or_project_leader_required,
+    admin_required,
+    api_key_or_jwt_required,
+)
 from app.domain.allowances import (
     AllowanceConflictError,
     AllowanceNotFoundError,
@@ -28,6 +34,12 @@ from app.routes.models.allowance_models import (
     allowance_model,
     allowance_msg_model,
     allowance_response,
+    employee_allowance_all_response,
+    employee_allowance_create_model,
+    employee_allowance_edit_model,
+    employee_allowance_filter_parser,
+    employee_allowance_model,
+    employee_allowance_response,
     project_allowances_model,
     project_allowances_response,
 )
@@ -35,13 +47,20 @@ from app.schemas.allowance_schemas import (
     AllowanceCreateSchema,
     AllowanceEditSchema,
     AllowanceFilterSchema,
+    EmployeeAllowanceCreateSchema,
+    EmployeeAllowanceEditSchema,
+    EmployeeAllowanceFilterSchema,
     ProjectAllowancesSchema,
 )
 from app.use_cases.allowances import (
     AllowanceListQuery,
     AllowanceUseCases,
     CreateAllowanceCommand,
+    CreateEmployeeAllowanceCommand,
+    EmployeeAllowanceListQuery,
+    EmployeeAllowanceUseCases,
     UpdateAllowanceCommand,
+    UpdateEmployeeAllowanceCommand,
 )
 from app.web._typing import required_uuid, to_plain_dict
 
@@ -60,6 +79,25 @@ for _model in (
     project_allowances_response,
 ):
     allowance_ns.models[_model.name] = _model
+
+
+# OK-162: admin, manager and project-leader manage and read; user gets 403.
+employee_allowance_ns = Namespace(
+    "employee_allowances",
+    description=(
+        "Allowances assigned to employees for date periods (OK-162). "
+        "admin, manager and project-leader: all operations; user: 403."
+    ),
+)
+for _model in (
+    allowance_model,
+    employee_allowance_create_model,
+    employee_allowance_edit_model,
+    employee_allowance_model,
+    employee_allowance_response,
+    employee_allowance_all_response,
+):
+    employee_allowance_ns.models[_model.name] = _model
 
 
 def _current_user() -> dict[str, Any]:
@@ -218,3 +256,108 @@ class ProjectAllowancesEdit(Resource):
             }, 200
         except Exception as error:
             return _handle("setting project", error)
+
+
+def _employee_use_cases() -> EmployeeAllowanceUseCases:
+    return EmployeeAllowanceUseCases(repository=SQLAlchemyEmployeeAllowanceRepository())
+
+
+def _employee_allowance(view, msg: str):
+    return {"msg": msg, "employee_allowance": employee_allowance_view_to_response(view)}, 200
+
+
+@employee_allowance_ns.route("/add")
+class EmployeeAllowanceAdd(Resource):
+    @api_key_or_jwt_required
+    @admin_manager_or_project_leader_required
+    @employee_allowance_ns.expect(employee_allowance_create_model, validate=False)
+    @employee_allowance_ns.marshal_with(employee_allowance_response)
+    def post(self):
+        try:
+            data = _body(EmployeeAllowanceCreateSchema())
+            view = _employee_use_cases().create(
+                CreateEmployeeAllowanceCommand(
+                    user_id=data["user"],
+                    allowance_id=data["allowance_id"],
+                    start_date=data["start_date"],
+                    end_date=data["end_date"],
+                    created_by=_actor_id(),
+                )
+            )
+            return _employee_allowance(view, "New employee allowance added successfully")
+        except Exception as error:
+            return _handle("adding employee", error)
+
+
+@employee_allowance_ns.route("/<string:employee_allowance_id>/view")
+class EmployeeAllowanceView(Resource):
+    @api_key_or_jwt_required
+    @admin_manager_or_project_leader_required
+    @employee_allowance_ns.marshal_with(employee_allowance_response)
+    def get(self, employee_allowance_id):
+        try:
+            view = _employee_use_cases().get(_parse_id(employee_allowance_id))
+            return _employee_allowance(view, "Employee allowance found successfully")
+        except Exception as error:
+            return _handle("viewing employee", error)
+
+
+@employee_allowance_ns.route("/<string:employee_allowance_id>/edit")
+class EmployeeAllowanceEdit(Resource):
+    @api_key_or_jwt_required
+    @admin_manager_or_project_leader_required
+    @employee_allowance_ns.expect(employee_allowance_edit_model, validate=False)
+    @employee_allowance_ns.marshal_with(employee_allowance_response)
+    def patch(self, employee_allowance_id):
+        try:
+            data = _body(EmployeeAllowanceEditSchema())
+            view = _employee_use_cases().update(
+                UpdateEmployeeAllowanceCommand(
+                    employee_allowance_id=_parse_id(employee_allowance_id),
+                    updated_by=_actor_id(),
+                    start_date=data.get("start_date"),
+                    end_date=data.get("end_date"),
+                )
+            )
+            return _employee_allowance(view, "Employee allowance edited successfully")
+        except Exception as error:
+            return _handle("editing employee", error)
+
+
+@employee_allowance_ns.route("/<string:employee_allowance_id>/cancel")
+class EmployeeAllowanceCancel(Resource):
+    @api_key_or_jwt_required
+    @admin_manager_or_project_leader_required
+    @employee_allowance_ns.marshal_with(employee_allowance_response)
+    def patch(self, employee_allowance_id):
+        try:
+            view = _employee_use_cases().cancel(_parse_id(employee_allowance_id), _actor_id())
+            return _employee_allowance(view, "Employee allowance cancelled successfully")
+        except Exception as error:
+            return _handle("cancelling employee", error)
+
+
+@employee_allowance_ns.route("/all")
+class EmployeeAllowanceAll(Resource):
+    @api_key_or_jwt_required
+    @admin_manager_or_project_leader_required
+    @employee_allowance_ns.expect(employee_allowance_filter_parser)
+    @employee_allowance_ns.marshal_with(employee_allowance_all_response)
+    def get(self):
+        try:
+            args = cast(
+                dict[str, Any],
+                EmployeeAllowanceFilterSchema().load(
+                    to_plain_dict(request.args, "Query is required")
+                ),
+            )
+            args["user_id"] = args.pop("user", None)
+            views = _employee_use_cases().list(EmployeeAllowanceListQuery(**args))
+            return {
+                "msg": "Employee allowances found successfully",
+                "employee_allowances": [
+                    employee_allowance_view_to_response(view) for view in views
+                ],
+            }, 200
+        except Exception as error:
+            return _handle("listing employee", error)
