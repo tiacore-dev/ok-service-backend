@@ -140,6 +140,7 @@ class Allowance:
     created_at: int
     updated_by: UUID | None = None
     updated_at: int | None = None
+    is_default: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():

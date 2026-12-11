@@ -33,6 +33,8 @@ class Allowances(Base):
     type = Column(String(20), nullable=False)
     value = Column(Numeric(18, 6), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True)
+    # OK-182: selectable on every specification; never applied by itself.
+    is_default = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(
         BigInteger, default=utc_epoch_milliseconds, server_default=_NOW_MS, nullable=False
     )
@@ -47,6 +49,7 @@ class Allowances(Base):
             "type": self.type,
             "value": self.value,
             "is_active": self.is_active,
+            "is_default": self.is_default,
             "created_at": self.created_at,
             "created_by": str(self.created_by),
             "updated_at": self.updated_at,

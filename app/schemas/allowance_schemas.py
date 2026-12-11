@@ -18,6 +18,8 @@ class AllowanceCreateSchema(Schema):
     # Percent units for "percentage" (25 means +25%), money for "fixed"; may be negative.
     value = fields.Decimal(required=True, allow_nan=False)
     is_active = fields.Boolean(required=False, load_default=True)
+    # OK-182: available on every specification (not auto-applied).
+    is_default = fields.Boolean(required=False, load_default=False)
 
 
 class AllowanceEditSchema(Schema):
@@ -29,6 +31,8 @@ class AllowanceEditSchema(Schema):
     value = fields.Decimal(required=False, allow_nan=False)
     # false archives the allowance: it stays on historical shifts only.
     is_active = fields.Boolean(required=False)
+    # Omitted keeps the stored value.
+    is_default = fields.Boolean(required=False)
 
 
 class AllowanceFilterSchema(Schema):
@@ -41,6 +45,7 @@ class AllowanceFilterSchema(Schema):
     type = fields.String(required=False, validate=_TYPE)
     is_active = fields.Boolean(required=False)
     project_id = fields.UUID(required=False)
+    available_for_project_id = fields.UUID(required=False)
 
 
 class ProjectAllowancesSchema(Schema):

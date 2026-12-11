@@ -162,6 +162,7 @@ class AllowanceAdd(Resource):
                     type=data["type"],
                     value=data["value"],
                     is_active=data["is_active"],
+                    is_default=data["is_default"],
                     created_by=_actor_id(),
                 )
             )
@@ -207,6 +208,7 @@ class AllowanceEdit(Resource):
                     type=data.get("type"),
                     value=data.get("value"),
                     is_active=data.get("is_active"),
+                    is_default=data.get("is_default"),
                 )
             )
             return {

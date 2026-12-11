@@ -14,6 +14,10 @@ allowance_create_model = Model(
             ),
         ),
         "is_active": fields.Boolean(required=False, default=True),
+        "is_default": fields.Boolean(
+            required=False, default=False,
+            description="Selectable on every project (specification) without a link; not applied automatically by itself",
+        ),
     },
 )
 
@@ -27,6 +31,9 @@ allowance_edit_model = Model(
             required=False,
             description="false archives: not selectable for new shifts, kept on old ones",
         ),
+        "is_default": fields.Boolean(
+            required=False, description="Omitted keeps the current value. " + "Selectable on every project (specification) without a link; not applied automatically by itself",
+        ),
     },
 )
 
@@ -38,6 +45,7 @@ allowance_model = Model(
         "type": fields.String(required=True, enum=["percentage", "fixed"]),
         "value": fields.Float(required=True),
         "is_active": fields.Boolean(required=True),
+        "is_default": fields.Boolean(required=True, description="Selectable on every project (specification) without a link; not applied automatically by itself"),
         "created_at": fields.Integer(required=True, description="Unix epoch milliseconds"),
         "created_by": fields.String(required=True),
         "updated_at": fields.Integer(required=False, allow_null=True, description="Unix epoch milliseconds"),
@@ -87,7 +95,12 @@ allowance_filter_parser.add_argument("name", type=str, help="Name contains (case
 allowance_filter_parser.add_argument("type", type=str, choices=("percentage", "fixed"))
 allowance_filter_parser.add_argument("is_active", type=bool, help="true: active, false: archived")
 allowance_filter_parser.add_argument(
-    "project_id", type=str, help="Only allowances available for this project (specification)"
+    "project_id", type=str,
+    help="Only allowances explicitly linked to this project (the link editor list)",
+)
+allowance_filter_parser.add_argument(
+    "available_for_project_id", type=str,
+    help="Only allowances selectable on this project: is_default or linked (combine with is_active=true)",
 )
 
 # OK-162: employee allowance periods.

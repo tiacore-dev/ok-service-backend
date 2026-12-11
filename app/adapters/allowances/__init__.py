@@ -26,6 +26,7 @@ def allowance_dict_to_entity(payload: dict[str, Any]) -> Allowance:
         type=str(payload["type"]),
         value=Decimal(payload["value"]),
         is_active=bool(payload["is_active"]),
+        is_default=bool(payload["is_default"]),
         created_by=require_uuid(payload["created_by"], "created_by"),
         created_at=int(payload["created_at"]),
         updated_by=to_uuid(payload.get("updated_by")),
@@ -40,6 +41,7 @@ def allowance_entity_to_response(allowance: Allowance) -> dict[str, Any]:
         "type": allowance.type,
         "value": allowance.value,
         "is_active": allowance.is_active,
+        "is_default": allowance.is_default,
         "created_by": str(allowance.created_by),
         "created_at": allowance.created_at,
         "updated_by": str(allowance.updated_by) if allowance.updated_by else None,
@@ -59,6 +61,7 @@ class SQLAlchemyAllowanceRepository(AllowanceRepository):
                 type=allowance.type,
                 value=allowance.value,
                 is_active=allowance.is_active,
+                is_default=allowance.is_default,
                 created_by=allowance.created_by,
                 created_at=allowance.created_at,
             )
@@ -75,6 +78,7 @@ class SQLAlchemyAllowanceRepository(AllowanceRepository):
             type=command.type,
             value=command.value,
             is_active=command.is_active,
+            is_default=command.is_default,
             updated_by=command.updated_by,
         )
         return None if record is None else allowance_dict_to_entity(record)
@@ -89,6 +93,7 @@ class SQLAlchemyAllowanceRepository(AllowanceRepository):
                 type=query.type,
                 is_active=query.is_active,
                 project_id=query.project_id,
+                available_for_project_id=query.available_for_project_id,
             )
         ]
 

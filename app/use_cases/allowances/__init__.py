@@ -24,6 +24,7 @@ class CreateAllowanceCommand:
     value: Decimal
     created_by: UUID
     is_active: bool = True
+    is_default: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class UpdateAllowanceCommand:
     type: str | None = None
     value: Decimal | None = None
     is_active: bool | None = None
+    is_default: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +46,7 @@ class AllowanceListQuery:
     type: str | None = None
     is_active: bool | None = None
     project_id: UUID | None = None
+    available_for_project_id: UUID | None = None
 
 
 class AllowanceRepository(Protocol):
@@ -72,6 +75,7 @@ class AllowanceUseCases:
                 type=command.type,
                 value=command.value,
                 is_active=command.is_active,
+                is_default=command.is_default,
                 created_by=command.created_by,
                 created_at=utc_epoch_milliseconds(),
             )

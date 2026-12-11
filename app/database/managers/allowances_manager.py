@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import and_, delete, exists, func, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.database.managers.abstract_manager import BaseDBManager
@@ -91,6 +91,7 @@ class AllowancesManager(BaseDBManager):
         type: str | None = None,
         is_active: bool | None = None,
         project_id: UUID | None = None,
+        available_for_project_id: UUID | None = None,
     ) -> list[dict[str, Any]]:
         with self.session_scope() as session:
             query = select(Allowances)
@@ -101,13 +102,10 @@ class AllowancesManager(BaseDBManager):
             if is_active is not None:
                 query = query.where(Allowances.is_active.is_(is_active))
             if project_id is not None:
-                query = query.join(
-                    ProjectAllowances,
-                    and_(
-                        ProjectAllowances.allowance_id == Allowances.allowance_id,
-                        ProjectAllowances.project_id == project_id,
-                    ),
-                )
+                # Explicit links only: the link editor saves this list back.
+                query = query.where(self._linked(project_id))
+            if available_for_project_id is not None:
+                query = query.where(self._on_project(available_for_project_id))
             query = query.order_by(Allowances.name).offset(offset).limit(limit)
             return [record.to_dict() for record in session.scalars(query)]
 
@@ -154,36 +152,58 @@ class AllowancesManager(BaseDBManager):
             session.flush()
             return sorted(wanted, key=str)
 
+    @staticmethod
+    def _linked(project_id: UUID):
+        return exists().where(
+            ProjectAllowances.allowance_id == Allowances.allowance_id,
+            ProjectAllowances.project_id == project_id,
+        )
+
+    @classmethod
+    def _on_project(cls, project_id: UUID):
+        """OK-182: offered on the specification: default or explicitly linked.
+
+        The single availability predicate: the ``available_for_project_id``
+        filter and every shift check use it. EXISTS, so a linked default is one
+        row, not two.
+        """
+        return or_(Allowances.is_default.is_(True), cls._linked(project_id))
+
     # Shift application: shared by single, bulk and edit (and OK-162 periods).
 
-    @staticmethod
+    @classmethod
     def _available_rows(
-        session, project_id: UUID, allowance_ids: Collection[UUID]
+        cls, session, project_id: UUID, allowance_ids: Collection[UUID]
     ) -> list[Allowances]:
-        """Active catalog rows explicitly available on the specification.
+        """Active catalog rows available on the specification (``_on_project``).
 
-        FOR SHARE on the allowance and availability rows: a concurrent rate
-        edit, archival or availability removal waits for this transaction (or
-        commits first and is seen here), so the check and snapshot never go stale.
+        FOR SHARE on the availability rows first, then on the allowance rows: a
+        concurrent rate edit, archival, ``is_default`` change or availability
+        removal waits for this transaction (or commits first and is seen here),
+        so the check and snapshot never go stale.
         """
         wanted = sorted(set(allowance_ids), key=str)
         if not wanted:
             return []
+        session.execute(
+            select(ProjectAllowances.allowance_id)
+            .where(
+                ProjectAllowances.project_id == project_id,
+                ProjectAllowances.allowance_id.in_(wanted),
+            )
+            .order_by(ProjectAllowances.allowance_id)
+            .with_for_update(read=True)
+        )
         return list(
             session.scalars(
                 select(Allowances)
-                .join(
-                    ProjectAllowances,
-                    and_(
-                        ProjectAllowances.allowance_id == Allowances.allowance_id,
-                        ProjectAllowances.project_id == project_id,
-                    ),
-                )
                 .where(
-                    Allowances.allowance_id.in_(wanted), Allowances.is_active.is_(True)
+                    Allowances.allowance_id.in_(wanted),
+                    Allowances.is_active.is_(True),
+                    cls._on_project(project_id),
                 )
                 .order_by(Allowances.allowance_id)
-                .with_for_update(read=True)
+                .with_for_update(read=True, of=Allowances)
             ).all()
         )
 
