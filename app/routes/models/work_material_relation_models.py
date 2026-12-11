@@ -1,5 +1,6 @@
 from flask_restx import Model, fields, reqparse
 
+from app.routes.models.catalog_ref_models import material_info_model, work_info_model
 from app.schemas.work_material_relation_schemas import (
     WorkMaterialRelationCreateSchema,
     WorkMaterialRelationEditSchema,
@@ -21,6 +22,14 @@ work_material_relation_model = Model(
         ),
         "work": fields.String(required=True, description="Work ID"),
         "material": fields.String(required=True, description="Material ID"),
+        "work_info": fields.Nested(
+            work_info_model, allow_null=True, description="Current catalog work, or null"
+        ),
+        "material_info": fields.Nested(
+            material_info_model,
+            allow_null=True,
+            description="Current catalog material, or null",
+        ),
         "quantity": fields.Float(required=True, description="Quantity of material"),
         "created_at": fields.Integer(required=True, description="Unix epoch milliseconds"),
         "created_by": fields.String(required=True, description="Creator of relation"),

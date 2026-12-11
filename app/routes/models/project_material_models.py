@@ -1,5 +1,9 @@
 from flask_restx import Model, fields, reqparse
 
+from app.routes.models.catalog_ref_models import (
+    material_info_model,
+    project_work_info_model,
+)
 from app.schemas.project_material_schemas import (
     ProjectMaterialCreateSchema,
     ProjectMaterialEditSchema,
@@ -35,6 +39,16 @@ project_material_model = Model(
             required=False,
             allow_null=True,
             description="Unit name of the catalog material, or null",
+        ),
+        "material_info": fields.Nested(
+            material_info_model,
+            allow_null=True,
+            description="Current catalog material, or null",
+        ),
+        "project_work_info": fields.Nested(
+            project_work_info_model,
+            allow_null=True,
+            description="Linked specification work, or null",
         ),
         "quantity": fields.Float(required=True, description="Quantity of material"),
         "price": fields.Float(

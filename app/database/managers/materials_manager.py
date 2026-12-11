@@ -37,34 +37,48 @@ logger = logging.getLogger("ok_service")
 
 # Root-first path of every requested category. The ``visited`` array stops the
 # walk on a repeated id, so corrupted cyclic data still terminates.
-_CATEGORY_PATHS_SQL = text(
-    """
-    WITH RECURSIVE lineage(start_id, material_category_id, name, parent_id, depth, visited) AS (
-        SELECT c.material_category_id, c.material_category_id, c.name, c.parent_id, 0,
-               ARRAY[c.material_category_id]
-        FROM material_categories c
-        WHERE c.material_category_id = ANY(:ids)
-        UNION ALL
-        SELECT l.start_id, p.material_category_id, p.name, p.parent_id, l.depth + 1,
-               l.visited || p.material_category_id
-        FROM lineage l
-        JOIN material_categories p ON p.material_category_id = l.parent_id
-        WHERE p.material_category_id <> ALL(l.visited)
-    )
-    SELECT start_id, material_category_id, name FROM lineage ORDER BY start_id, depth DESC
-    """
-).bindparams(bindparam("ids", type_=ARRAY(UUID(as_uuid=True))))
+def _category_paths_sql(table, pk):
+    # table/pk are module constants, never user input.
+    return text(
+        f"""
+        WITH RECURSIVE lineage(start_id, category_id, name, parent_id, depth, visited) AS (
+            SELECT c.{pk}, c.{pk}, c.name, c.parent_id, 0, ARRAY[c.{pk}]
+            FROM {table} c
+            WHERE c.{pk} = ANY(:ids)
+            UNION ALL
+            SELECT l.start_id, p.{pk}, p.name, p.parent_id, l.depth + 1,
+                   l.visited || p.{pk}
+            FROM lineage l
+            JOIN {table} p ON p.{pk} = l.parent_id
+            WHERE p.{pk} <> ALL(l.visited)
+        )
+        SELECT start_id, category_id, name FROM lineage ORDER BY start_id, depth DESC
+        """
+    ).bindparams(bindparam("ids", type_=ARRAY(UUID(as_uuid=True))))
 
 
-def material_category_paths(session, category_ids):
-    """Map each category id to its root-first ``[(id, name), ...]`` path in one query."""
+_CATEGORY_PATHS_SQL = _category_paths_sql("material_categories", "material_category_id")
+_WORK_CATEGORY_PATHS_SQL = _category_paths_sql("work_categories", "work_category_id")
+
+
+def _category_paths(session, sql, category_ids):
     ids = list({item for item in category_ids if item is not None})
     if not ids:
         return {}
     paths = {}
-    for start_id, category_id, name in session.execute(_CATEGORY_PATHS_SQL, {"ids": ids}):
+    for start_id, category_id, name in session.execute(sql, {"ids": ids}):
         paths.setdefault(start_id, []).append((category_id, name))
     return paths
+
+
+def material_category_paths(session, category_ids):
+    """Map each category id to its root-first ``[(id, name), ...]`` path in one query."""
+    return _category_paths(session, _CATEGORY_PATHS_SQL, category_ids)
+
+
+def work_category_paths(session, category_ids):
+    """Same as ``material_category_paths`` for the work category tree."""
+    return _category_paths(session, _WORK_CATEGORY_PATHS_SQL, category_ids)
 
 
 def lock_material_category_tree(session):

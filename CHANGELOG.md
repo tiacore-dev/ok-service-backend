@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- OK-184: компактные ссылки на каталог в ответах, аддитивно. Новые поля
+  `work_info`, `material_info`, `project_work_info`, `project_material_info`
+  в `GET /project_works/all`, `/project_materials/all`,
+  `/work_material_relations/all`, `/shift_report_details/all` (и
+  `POST /all-by-reports`), `/shift_report_materials/all`,
+  `/work-acceptance-relations/all` и в их `/{id}/view`. Ссылка: `id`, текущее
+  имя, единица (`{id, name}` или `null`), путь категорий от корня
+  (`[]` без категории). Ссылки собираются пакетно (до 6 запросов на страницу,
+  7 с API-ключом). API-ключ видит ссылку только с правом на список её
+  каталога (`GET /works/all`, `GET /materials/all`, `GET /project_works/all`,
+  `GET /project_materials/all`), иначе `null`. Старые поля, права, миграции
+  не менялись. Обход дерева категорий материалов вынесен в общий SQL и
+  переиспользован для категорий работ. Контракт:
+  [docs/catalog-references.md](docs/catalog-references.md).
+
 - OK-178 / OK-180: новый `POST /shift_reports/import` — заполнение
   существующей смены выполненными работами и фактическим расходом по каждой
   работе в одной транзакции. Подробно: [docs/shift-report-import.md](docs/shift-report-import.md).

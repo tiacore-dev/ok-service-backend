@@ -23,6 +23,7 @@ from app.domain.shift_report_materials import (
     ShiftReportMaterialNotFoundError,
     ShiftReportMaterialValidationError,
 )
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.shift_report_material_models import (
     shift_report_material_all_response,
     shift_report_material_create_model,
@@ -48,6 +49,7 @@ from app.use_cases.shift_report_materials import (
     UpdateShiftReportMaterialCommand,
     UpdateShiftReportMaterialUseCase,
 )
+from app.web.utils.catalog_refs import with_catalog_refs
 from app.web._typing import (
     get_optional_decimal,
     get_optional_int,
@@ -64,6 +66,7 @@ shift_report_material_ns = Namespace(
     "shift_report_materials",
     description="Shift report materials management operations",
 )
+register_catalog_ref_models(shift_report_material_ns)
 
 shift_report_material_ns.models[shift_report_material_create_model.name] = (
     shift_report_material_create_model
@@ -256,9 +259,10 @@ class ShiftReportMaterialView(Resource):
             )
             return {
                 "msg": "Shift report material found successfully",
-                "shift_report_material": shift_report_material_entity_to_response(
-                    record
-                ),
+                "shift_report_material": with_catalog_refs(
+                    [shift_report_material_entity_to_response(record)],
+                    project_material="project_material",
+                )[0],
             }, 200
         except Exception as error:
             logger.error(
@@ -394,9 +398,10 @@ class ShiftReportMaterialAll(Resource):
             )
             return {
                 "msg": "Shift report materials found successfully",
-                "shift_report_materials": [
-                    shift_report_material_entity_to_response(item) for item in records
-                ],
+                "shift_report_materials": with_catalog_refs(
+                    [shift_report_material_entity_to_response(item) for item in records],
+                    project_material="project_material",
+                ),
             }, 200
         except Exception as error:
             logger.error(

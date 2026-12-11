@@ -28,6 +28,7 @@ from app.domain.project_works import (
     ProjectWorkValidationError,
 )
 from app.domain.shift_reports import ShiftReportNotFoundError
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.project_work_models import (
     project_work_all_response,
     project_work_create_model,
@@ -67,6 +68,7 @@ from app.web._typing import (
     get_required_uuid,
     to_plain_dict,
 )
+from app.web.utils.catalog_refs import with_catalog_refs
 from app.web.utils.shift_work_availability import with_shift_availability
 
 logger = logging.getLogger("ok_service")
@@ -82,6 +84,7 @@ project_work_ns.models[project_work_msg_many_model.name] = project_work_msg_many
 project_work_ns.models[project_work_response.name] = project_work_response
 project_work_ns.models[project_work_all_response.name] = project_work_all_response
 project_work_ns.models[project_work_model.name] = project_work_model
+register_catalog_ref_models(project_work_ns)
 
 
 class ProjectWorkCreatePayload(TypedDict):
@@ -312,6 +315,7 @@ class ProjectWorkView(Resource):
             response = _response_with_stats(
                 project_work, repository.get_project_stats(project_work.project)
             )
+            with_catalog_refs([response], work="work")
             return {
                 "msg": "Project work found successfully",
                 "project_work": response,
@@ -477,15 +481,18 @@ class ProjectWorkAll(Resource):
             )
             return {
                 "msg": "Project works found successfully",
-                "project_works": with_shift_availability(
-                    get_optional_uuid(args, "shift_report"),
-                    project_works,
-                    lambda item: item.work,
-                    lambda item: _response_with_stats(
-                        item, stats_by_project[item.project]
-                    )
-                    if with_stat
-                    else project_work_entity_to_response(item),
+                "project_works": with_catalog_refs(
+                    with_shift_availability(
+                        get_optional_uuid(args, "shift_report"),
+                        project_works,
+                        lambda item: item.work,
+                        lambda item: _response_with_stats(
+                            item, stats_by_project[item.project]
+                        )
+                        if with_stat
+                        else project_work_entity_to_response(item),
+                    ),
+                    work="work",
                 ),
             }, 200
         except Exception as error:

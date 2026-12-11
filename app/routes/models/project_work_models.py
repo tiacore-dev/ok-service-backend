@@ -1,5 +1,6 @@
 from flask_restx import Model, fields, reqparse
 
+from app.routes.models.catalog_ref_models import work_info_model
 from app.routes.models.work_availability_models import (
     SHIFT_REPORT_PARAM_HELP,
     availability_fields,
@@ -35,6 +36,9 @@ project_work_model = Model(
         ),
         "work": fields.String(
             required=True, description="Work data associated with the project work"
+        ),
+        "work_info": fields.Nested(
+            work_info_model, allow_null=True, description="Current catalog work, or null"
         ),
         "quantity": fields.Float(required=True, description="Quantity of the work"),
         "price": fields.Float(required=False, description="Price per unit of work"),

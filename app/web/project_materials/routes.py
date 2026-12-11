@@ -23,6 +23,7 @@ from app.domain.project_materials import (
     ProjectMaterialNotFoundError,
     ProjectMaterialValidationError,
 )
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.project_material_models import (
     project_material_all_response,
     project_material_create_model,
@@ -58,12 +59,14 @@ from app.web._typing import (
     has_field,
     to_plain_dict,
 )
+from app.web.utils.catalog_refs import with_catalog_refs
 
 logger = logging.getLogger("ok_service")
 
 project_material_ns = Namespace(
     "project_materials", description="Project materials management operations"
 )
+register_catalog_ref_models(project_material_ns)
 
 project_material_ns.models[project_material_create_model.name] = (
     project_material_create_model
@@ -234,7 +237,11 @@ class ProjectMaterialView(Resource):
             )
             return {
                 "msg": "Project material found successfully",
-                "project_material": project_material_entity_to_response(record),
+                "project_material": with_catalog_refs(
+                    [project_material_entity_to_response(record)],
+                    material="material",
+                    project_work="project_work",
+                )[0],
             }, 200
         except Exception as error:
             logger.error(
@@ -361,9 +368,11 @@ class ProjectMaterialAll(Resource):
             )
             return {
                 "msg": "Project materials found successfully",
-                "project_materials": [
-                    project_material_entity_to_response(item) for item in records
-                ],
+                "project_materials": with_catalog_refs(
+                    [project_material_entity_to_response(item) for item in records],
+                    material="material",
+                    project_work="project_work",
+                ),
             }, 200
         except Exception as error:
             logger.error(

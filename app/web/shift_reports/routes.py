@@ -37,6 +37,7 @@ from app.domain.shift_reports import (
     ShiftReportValidationError,
     ShiftReportWorkUnavailableError,
 )
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.shift_report_detail_models import (
     project_work_brief_model,
     shift_report_brief_model,
@@ -130,6 +131,7 @@ from app.web.attachments.contract import (
     attachment_uploader_model,
     shift_report_attachment_view_model,
 )
+from app.web.utils.catalog_refs import with_catalog_refs
 
 logger = logging.getLogger("ok_service")
 
@@ -139,6 +141,7 @@ shift_report_ns = Namespace(
 shift_report_details_ns = Namespace(
     "shift_report_details", description="Shift report details management operations"
 )
+register_catalog_ref_models(shift_report_details_ns)
 
 shift_report_ns.models[shift_report_model.name] = shift_report_model
 shift_report_ns.models[shift_report_user_model.name] = shift_report_user_model
@@ -1088,7 +1091,9 @@ class ShiftReportDetailsView(Resource):
             )
             return {
                 "msg": "Shift report detail found successfully",
-                "shift_report_detail": shift_report_detail_entity_to_response(detail),
+                "shift_report_detail": with_catalog_refs(
+                    [shift_report_detail_entity_to_response(detail)], work="work"
+                )[0],
             }, 200
         except Exception as error:
             logger.error(
@@ -1224,12 +1229,15 @@ class ShiftReportDetailsAll(Resource):
             repository = _repository()
             return {
                 "msg": "Shift report details found successfully",
-                "shift_report_details": [
-                    _detail_response_with_stats(
-                        item, repository, with_stat=args.get("with_stat", False)
-                    )
-                    for item in details
-                ],
+                "shift_report_details": with_catalog_refs(
+                    [
+                        _detail_response_with_stats(
+                            item, repository, with_stat=args.get("with_stat", False)
+                        )
+                        for item in details
+                    ],
+                    work="work",
+                ),
             }, 200
         except Exception as error:
             logger.error(
@@ -1278,7 +1286,7 @@ class ShiftReportDetailsByReports(Resource):
                     )
             return {
                 "msg": "Shift report details found successfully",
-                "shift_report_details": details,
+                "shift_report_details": with_catalog_refs(details, work="work"),
             }, 200
         except Exception as error:
             logger.error(

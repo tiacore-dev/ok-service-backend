@@ -39,6 +39,7 @@
 - [docs/shift-standards.md](./docs/shift-standards.md) - поля стандарта смены, валидация, PATCH и миграция.
 - [docs/work-category-hierarchy.md](./docs/work-category-hierarchy.md) - иерархия категорий работ через `parent_id`, защита от циклов и миграция.
 - [docs/catalog-pagination.md](./docs/catalog-pagination.md) - пагинация, поиск и фильтр по категории в `GET /materials/all` и `GET /works/all`, поле `total`, имя материала каталога `material_name` в спецификации (OK-174).
+- [docs/catalog-references.md](./docs/catalog-references.md) - компактные ссылки `work_info` / `material_info` / `project_work_info` / `project_material_info` в списках спецификаций, смен, норм и приёмок, права API-ключей и семантика имён (OK-184).
 - [docs/material-category-hierarchy.md](./docs/material-category-hierarchy.md) - дерево категорий материалов, назначение категории материалу, `category_path` в поиске, правила удаления, блокировки и права API-ключей.
 - [docs/work-price-availability.md](./docs/work-price-availability.md) - допустимые цены работ (`>= 0` и `-1`), запрет недоступных работ для категории исполнителя смены и поля доступности в API выбора работ.
 - [docs/allowances.md](./docs/allowances.md) - справочник надбавок к ФОТ (OK-161), доступность по спецификациям, снимки в сменах, формулы, переход от `night_shift`/`extreme_conditions`; надбавки сотрудникам на период и автоматическое применение (OK-162).
