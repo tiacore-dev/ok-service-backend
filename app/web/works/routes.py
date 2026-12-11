@@ -82,6 +82,7 @@ class WorkFilterPayload(TypedDict, total=False):
     sort_by: str
     measurement_unit: UUID
     shift_report: UUID
+    category: UUID
     sort_order: str
 
 
@@ -292,10 +293,12 @@ class WorkAll(Resource):
                 name=get_optional_str(args, "name"),
                 measurement_unit=get_optional_uuid(args, "measurement_unit"),
                 deleted=get_optional_bool(args, "deleted"),
+                category=get_optional_uuid(args, "category"),
             )
-            works = ListWorksUseCase(repository=_repository()).execute(query)
+            total, works = ListWorksUseCase(repository=_repository()).execute(query)
             return {
                 "msg": "Works found successfully",
+                "total": total,
                 "works": with_shift_availability(
                     get_optional_uuid(args, "shift_report"),
                     works,

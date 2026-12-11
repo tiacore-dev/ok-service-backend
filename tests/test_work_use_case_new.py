@@ -47,6 +47,9 @@ class FakeWorkRepository:
         self.listed_query = query
         return [self.work] if self.work else []
 
+    def count_works(self, query: WorkListQuery) -> int:
+        return 1 if self.work else 0
+
 
 def _work() -> Work:
     return Work(
@@ -110,8 +113,11 @@ def test_list_works_delegates_to_repository():
     work = _work()
     repository = FakeWorkRepository(work=work)
 
-    items = ListWorksUseCase(repository=repository).execute(WorkListQuery(name="Test"))
+    total, items = ListWorksUseCase(repository=repository).execute(
+        WorkListQuery(name="Test")
+    )
 
+    assert total == 1
     assert items == [work]
     assert repository.listed_query is not None
     assert repository.listed_query.name == "Test"

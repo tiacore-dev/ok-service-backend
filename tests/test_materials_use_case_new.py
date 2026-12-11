@@ -40,6 +40,9 @@ class FakeRepository:
     def list_materials(self, query: MaterialListQuery) -> list[Material]:
         return [self.material] if self.material is not None else []
 
+    def count_materials(self, query: MaterialListQuery) -> int:
+        return 1 if self.material is not None else 0
+
 
 def test_create_material_use_case():
     repository = FakeRepository()

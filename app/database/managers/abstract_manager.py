@@ -16,6 +16,17 @@ logger = logging.getLogger("ok_service")
 EXACT_MATCH_FIELDS = {"status", "role", "category"}
 
 
+def _parses_as_uuid(value: Any) -> bool:
+    """A 36-char text UUID; a name search of the same shape stays a search."""
+    if not (isinstance(value, str) and len(value) == 36 and "-" in value):
+        return False
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
 class BaseDBManager(ABC):
     def __init__(self, session=None):
         """
@@ -438,6 +449,64 @@ class BaseDBManager(ABC):
             )
             raise
 
+    def _filtered_query(self, session, conditions, filters):
+        query = session.query(self.model).filter(*(conditions or ()))
+
+        # Применяем фильтры
+        for key, value in filters.items():
+            if value is not None and hasattr(self.model, key):
+                column = getattr(self.model, key)
+
+                if isinstance(value, uuid.UUID) or _parses_as_uuid(value):
+                    query = query.filter(column == value)
+                    logger.debug(
+                        f"Применяем точный UUID-фильтр: {key} = {value}",
+                        extra={"login": "database"},
+                    )
+
+                elif isinstance(value, (list, tuple, set)):
+                    query = query.filter(column.in_(value))
+                    logger.debug(
+                        f"Применяем IN-фильтр для {key}: {key} IN {value}",
+                        extra={"login": "database"},
+                    )
+
+                # Поля, требующие точного сравнения
+                elif key in EXACT_MATCH_FIELDS:
+                    query = query.filter(column == value)
+                    logger.debug(
+                        f"Применяем точный фильтр для {key}: {key} = {value}",
+                        extra={"login": "database"},
+                    )
+
+                elif isinstance(value, str):
+                    value = value.strip()  # Убираем лишние пробелы
+
+                    if "%" not in value:
+                        # Добавляем wildcard, если строка достаточно длинная
+                        value = f"%{value}%"
+
+                    query = query.filter(column.ilike(value))
+                    logger.debug(
+                        f"Применяем ILIKE-фильтр: {key} LIKE {value}",
+                        extra={"login": "database"},
+                    )
+
+                else:
+                    query = query.filter(column == value)
+                    logger.debug(
+                        f"Применяем фильтр: {key} = {value}",
+                        extra={"login": "database"},
+                    )
+        return query
+
+    def count_filtered(
+        self, conditions: tuple[Any, ...] | None = None, **filters: Any
+    ) -> int:
+        """Count rows matching the same filters as ``get_all_filtered``."""
+        with self.session_scope() as session:
+            return self._filtered_query(session, conditions, filters).count()
+
     def get_all_filtered(
         self,
         offset: int = 0,
@@ -453,60 +522,7 @@ class BaseDBManager(ABC):
         )
 
         with self.session_scope() as session:
-            query = session.query(self.model).filter(*(conditions or ()))
-
-            # Применяем фильтры
-            for key, value in filters.items():
-                if value is not None and hasattr(self.model, key):
-                    column = getattr(self.model, key)
-
-                    # Проверяем, является ли значение UUID (обычно 36 символов)
-                    if isinstance(value, uuid.UUID) or (
-                        isinstance(value, str) and len(value) == 36 and "-" in value
-                    ):
-                        query = query.filter(column == value)
-                        normalized_value = (
-                            value if isinstance(value, uuid.UUID) else UUID(value)
-                        )
-                        logger.debug(
-                            f"Применяем точный UUID-фильтр: {key} = {normalized_value}",
-                            extra={"login": "database"},
-                        )
-
-                    elif isinstance(value, (list, tuple, set)):
-                        query = query.filter(column.in_(value))
-                        logger.debug(
-                            f"Применяем IN-фильтр для {key}: {key} IN {value}",
-                            extra={"login": "database"},
-                        )
-
-                    # Поля, требующие точного сравнения
-                    elif key in EXACT_MATCH_FIELDS:
-                        query = query.filter(column == value)
-                        logger.debug(
-                            f"Применяем точный фильтр для {key}: {key} = {value}",
-                            extra={"login": "database"},
-                        )
-
-                    elif isinstance(value, str):
-                        value = value.strip()  # Убираем лишние пробелы
-
-                        if "%" not in value:
-                            # Добавляем wildcard, если строка достаточно длинная
-                            value = f"%{value}%"
-
-                        query = query.filter(column.ilike(value))
-                        logger.debug(
-                            f"Применяем ILIKE-фильтр: {key} LIKE {value}",
-                            extra={"login": "database"},
-                        )
-
-                    else:
-                        query = query.filter(column == value)
-                        logger.debug(
-                            f"Применяем фильтр: {key} = {value}",
-                            extra={"login": "database"},
-                        )
+            query = self._filtered_query(session, conditions, filters)
 
             # Применяем сортировку
             if sort_by and hasattr(self.model, sort_by):
@@ -516,6 +532,8 @@ class BaseDBManager(ABC):
                     f"Применяем сортировку: {sort_by} {sort_order}",
                     extra={"login": "database"},
                 )
+            # Unique tie-breaker: equal sort values must not shuffle rows between pages.
+            query = query.order_by(*inspect(self.model).primary_key)  # type: ignore
 
             # Применяем пагинацию
             if offset:

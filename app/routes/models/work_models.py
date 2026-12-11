@@ -43,6 +43,7 @@ work_response = Model('WorkResponse', {
 # Модель для ответа со списком работ
 work_all_response = Model('WorkAllResponse', {
     "msg": fields.String(required=True, description="Response message"),
+    "total": fields.Integer(description="Total works matching the filters, before offset/limit"),
     "works": fields.List(fields.Nested(work_model), description="List of works")
 })
 
@@ -52,9 +53,10 @@ work_filter_parser.add_argument(
     'offset', type=int, default=0, help="Offset for pagination"
 )
 work_filter_parser.add_argument(
-    'limit', type=int, default=10, help="Limit for pagination"
+    'limit', type=int, default=1000, help="Limit for pagination"
 )
-work_filter_parser.add_argument('name', type=str, help="Filter by name")
+work_filter_parser.add_argument('name', type=str, help="Case-insensitive substring search by name")
+work_filter_parser.add_argument('category', type=str, help="Filter by directly assigned work category ID")
 work_filter_parser.add_argument('measurement_unit', type=str, help="Filter by measurement unit ID")
 work_filter_parser.add_argument(
     'deleted', type=lambda x: x.lower() in ['true', '1'], help="Filter by deletion status")

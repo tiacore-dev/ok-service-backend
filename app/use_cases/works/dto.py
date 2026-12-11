@@ -30,3 +30,4 @@ class WorkListQuery:
     name: str | None = None
     measurement_unit: UUID | None = None
     deleted: bool | None = None
+    category: UUID | None = None

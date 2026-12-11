@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID
 
 from app.adapters._typing import normalize_result
@@ -47,14 +48,24 @@ class SQLAlchemyWorkRepository(WorkRepository):
         deleted = self.manager.delete(work_id)
         return deleted is not None
 
+    @staticmethod
+    def _filters(query: WorkListQuery) -> dict[str, Any]:
+        return {
+            "name": query.name,
+            "measurement_unit": query.measurement_unit,
+            "deleted": query.deleted,
+            "category": query.category,
+        }
+
     def list_works(self, query: WorkListQuery) -> list[Work]:
         records = self.manager.get_all_filtered(
             offset=query.offset,
             limit=query.limit,
             sort_by=query.sort_by,
             sort_order=query.sort_order,
-            name=query.name,
-            measurement_unit=query.measurement_unit,
-            deleted=query.deleted,
+            **self._filters(query),
         )
         return [work_dict_to_entity(record) for record in records]
+
+    def count_works(self, query: WorkListQuery) -> int:
+        return self.manager.count_filtered(**self._filters(query))

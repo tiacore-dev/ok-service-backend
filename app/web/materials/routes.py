@@ -313,9 +313,12 @@ class MaterialAll(Resource):
                 deleted=get_optional_bool(args, "deleted"),
                 category_id=get_optional_uuid(args, "category_id"),
             )
-            materials = ListMaterialsUseCase(repository=_repository()).execute(query)
+            total, materials = ListMaterialsUseCase(repository=_repository()).execute(
+                query
+            )
             return {
                 "msg": "Materials found successfully",
+                "total": total,
                 "materials": [material_entity_to_response(item) for item in materials],
             }, 200
         except Exception as error:

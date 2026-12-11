@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from uuid import UUID
 
 from app.adapters._typing import normalize_result
 from app.adapters.statistics import ProjectMaterialStatistics
-from app.database.managers.materials_manager import ProjectMaterialsManager
+from app.database.managers.materials_manager import (
+    MaterialsManager,
+    ProjectMaterialsManager,
+)
 from app.database.managers.projects_managers import ProjectsManager
 from app.domain.project_materials import ProjectMaterial
 from app.use_cases.project_materials.dto import ProjectMaterialListQuery
@@ -22,6 +25,16 @@ class SQLAlchemyProjectMaterialRepository(ProjectMaterialRepository):
     manager: ProjectMaterialsManager = field(default_factory=ProjectMaterialsManager)
     projects_manager: ProjectsManager = field(default_factory=ProjectsManager)
     statistics: ProjectMaterialStatistics | None = None
+    materials_manager: MaterialsManager = field(default_factory=MaterialsManager)
+
+    def _with_material_names(
+        self, entities: list[ProjectMaterial]
+    ) -> list[ProjectMaterial]:
+        # One IN query per page, so the client never preloads the catalog.
+        names = self.materials_manager.get_names(item.material for item in entities)
+        return [
+            replace(item, material_name=names.get(item.material)) for item in entities
+        ]
 
     def _recalculate(self, *project_ids: UUID | None) -> None:
         if self.statistics is not None:
@@ -46,7 +59,7 @@ class SQLAlchemyProjectMaterialRepository(ProjectMaterialRepository):
         record = normalize_result(self.manager.get_by_id(project_material_id))
         if record is None:
             return None
-        return project_material_dict_to_entity(record)
+        return self._with_material_names([project_material_dict_to_entity(record)])[0]
 
     def update_project_material(
         self, project_material: ProjectMaterial
@@ -89,7 +102,9 @@ class SQLAlchemyProjectMaterialRepository(ProjectMaterialRepository):
             material=query.material,
             project_work=query.project_work,
         )
-        return [project_material_dict_to_entity(record) for record in records]
+        return self._with_material_names(
+            [project_material_dict_to_entity(record) for record in records]
+        )
 
     def get_project_ids_by_leader(self, user_id: UUID) -> list[UUID]:
         projects = self.projects_manager.get_projects_by_leader(user_id)

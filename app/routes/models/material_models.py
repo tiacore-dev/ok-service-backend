@@ -58,6 +58,9 @@ material_all_response = Model(
     "MaterialAllResponse",
     {
         "msg": fields.String(required=True, description="Response message"),
+        "total": fields.Integer(
+            description="Total materials matching the filters, before offset/limit"
+        ),
         "materials": fields.List(
             fields.Nested(material_model), description="List of materials"
         ),
@@ -69,9 +72,11 @@ material_filter_parser.add_argument(
     "offset", type=int, default=0, help="Offset for pagination"
 )
 material_filter_parser.add_argument(
-    "limit", type=int, default=10, help="Limit for pagination"
+    "limit", type=int, default=1000, help="Limit for pagination"
 )
-material_filter_parser.add_argument("name", type=str, help="Filter by name")
+material_filter_parser.add_argument(
+    "name", type=str, help="Case-insensitive substring search by name"
+)
 material_filter_parser.add_argument(
     "measurement_unit", type=str, help="Filter by measurement unit"
 )

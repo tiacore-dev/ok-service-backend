@@ -121,6 +121,18 @@ class MaterialsManager(BaseDBManager):
             session.flush()
             return record.to_dict()
 
+    def get_names(self, material_ids):
+        """Map catalog material id to name in one query, soft-deleted included."""
+        ids = list(set(material_ids))
+        if not ids:
+            return {}
+        with self.session_scope() as session:
+            return dict(
+                session.query(Materials.material_id, Materials.name)
+                .filter(Materials.material_id.in_(ids))
+                .all()
+            )
+
 
 class MaterialCategoriesManager(BaseDBManager):
     @property

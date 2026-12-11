@@ -19,6 +19,8 @@ class ProjectMaterial:
     price: Decimal | None = None
     summ: Decimal | None = None
     project_work: UUID | None = None
+    # Catalog name of ``material``, read-only; filled by the repository on reads.
+    material_name: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "quantity", Decimal(str(self.quantity)))

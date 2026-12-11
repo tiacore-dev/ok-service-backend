@@ -72,15 +72,24 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
         deleted = self.manager.delete(material_id)
         return deleted is not None
 
+    @staticmethod
+    def _filters(query: MaterialListQuery) -> dict[str, Any]:
+        return {
+            "name": query.name,
+            "measurement_unit": query.measurement_unit,
+            "deleted": query.deleted,
+            "category_id": query.category_id,
+        }
+
     def list_materials(self, query: MaterialListQuery) -> list[Material]:
         records = self.manager.get_all_filtered(
             offset=query.offset,
             limit=query.limit,
             sort_by=query.sort_by,
             sort_order=query.sort_order,
-            name=query.name,
-            measurement_unit=query.measurement_unit,
-            deleted=query.deleted,
-            category_id=query.category_id,
+            **self._filters(query),
         )
         return self._to_entities(records)
+
+    def count_materials(self, query: MaterialListQuery) -> int:
+        return self.manager.count_filtered(**self._filters(query))
