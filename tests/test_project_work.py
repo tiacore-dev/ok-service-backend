@@ -119,8 +119,18 @@ def test_hard_delete_project_work(
     ).all()
     assert len(records) == 2
 
-    response = client.delete(
-        f"/project_works/{str(seed_project_work_own['project_work_id'])}/delete/hard", headers=headers)
+    url = f"/project_works/{str(seed_project_work_own['project_work_id'])}/delete/hard"
+    # OK-176: linked materials block deletion until they are unlinked.
+    response = client.delete(url, headers=headers)
+    assert response.status_code == 409
+    linked = db_session.query(ProjectMaterials).filter_by(
+        project_work=seed_project_work_own["project_work_id"]
+    )
+    assert linked.count() == 2
+    linked.update({"project_work": None})
+    db_session.commit()
+
+    response = client.delete(url, headers=headers)
 
     assert response.status_code == 200
     assert response.json["msg"] == f"Project work {

@@ -10,6 +10,7 @@ from app.domain.project_materials import (
 )
 from app.domain.project_materials.policies import (
     ensure_project_material_identity_unchanged,
+    ensure_project_work_in_project,
 )
 
 
@@ -53,3 +54,12 @@ def test_used_project_material_allows_unchanged_identity():
         current_identity=identity,
         target_identity=identity,
     )
+
+
+def test_project_work_must_belong_to_material_specification():
+    project = uuid4()
+    ensure_project_work_in_project(project, project)
+    with pytest.raises(ProjectMaterialValidationError, match="not found"):
+        ensure_project_work_in_project(None, project)
+    with pytest.raises(ProjectMaterialValidationError, match="another specification"):
+        ensure_project_work_in_project(uuid4(), project)

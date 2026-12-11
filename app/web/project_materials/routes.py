@@ -174,6 +174,11 @@ def _map_error(error: Exception):
 @project_material_ns.route("/add")
 class ProjectMaterialAdd(Resource):
     @api_key_or_jwt_required
+    @project_material_ns.doc(
+        description="Optional `project_work`: ID of a project work of the same "
+        "specification (`project`), or null for no link.",
+        responses={400: "Unknown project work or one of another specification"},
+    )
     @project_material_ns.expect(project_material_create_model)
     @project_material_ns.marshal_with(project_material_msg_model)
     def post(self):
@@ -272,6 +277,11 @@ class ProjectMaterialHardDelete(Resource):
 @project_material_ns.route("/<string:project_material_id>/edit")
 class ProjectMaterialEdit(Resource):
     @api_key_or_jwt_required
+    @project_material_ns.doc(
+        description="PATCH. `project_work` omitted: link kept; a project work ID "
+        "of the same specification: link set or replaced; null: link removed.",
+        responses={400: "Unknown project work or one of another specification"},
+    )
     @project_material_ns.expect(project_material_edit_model, validate=False)
     @project_material_ns.marshal_with(project_material_msg_model)
     def patch(self, project_material_id):

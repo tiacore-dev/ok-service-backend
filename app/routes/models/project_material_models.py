@@ -39,7 +39,9 @@ project_material_model = Model(
             required=False, description="Sum of the project material"
         ),
         "project_work": fields.String(
-            required=False, description="Project work ID (optional)"
+            required=False,
+            allow_null=True,
+            description="Linked project work ID of the same specification, or null",
         ),
         "created_at": fields.Integer(required=True, description="Unix epoch milliseconds"),
         "created_by": fields.String(required=True, description="Creator of record"),

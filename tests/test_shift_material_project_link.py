@@ -45,9 +45,11 @@ from app.database.models import (
     Works,
 )
 from app.domain.project_materials import ProjectMaterialInUseError
+from app.domain.project_works import ProjectWorkInUseError
 from app.domain.shift_report_materials import ShiftReportMaterialValidationError
 from app.domain.shift_reports import ShiftReportConflictError
 from app.web.project_materials.routes import _map_error
+from app.web.project_works.routes import _map_error as _map_work_error
 
 
 @pytest.fixture
@@ -349,7 +351,7 @@ def test_specification_sync_creates_missing_rows(link_session, scenario):
     assert row.price is None
 
 
-@pytest.mark.parametrize("operation", ["delete", "orm_delete", "sync", "delete_work"])
+@pytest.mark.parametrize("operation", ["delete", "orm_delete", "sync"])
 def test_used_specification_cannot_be_deleted(link_session, scenario, operation):
     row = specification(link_session, scenario)
     add_actual(link_session, scenario)
@@ -363,10 +365,6 @@ def test_used_specification_cannot_be_deleted(link_session, scenario, operation)
             assert row.shift_report_materials
             link_session.delete(row)
             link_session.flush()
-        elif operation == "delete_work":
-            ProjectWorksManager(session=link_session).delete(
-                scenario.project_work.project_work_id
-            )
         else:
             link_session.delete(scenario.relation)
             link_session.flush()
@@ -376,6 +374,19 @@ def test_used_specification_cannot_be_deleted(link_session, scenario, operation)
     assert _map_error(error.value)[1] == 409
     assert link_session.query(ShiftReportMaterials).count() == 1
     assert link_session.query(ProjectMaterials).count() == 1
+
+
+def test_linked_work_cannot_be_deleted(link_session, scenario):
+    specification(link_session, scenario)
+    add_actual(link_session, scenario)
+    with pytest.raises(ProjectWorkInUseError) as error, link_session.begin_nested():
+        ProjectWorksManager(session=link_session).delete(
+            scenario.project_work.project_work_id
+        )
+    assert _map_work_error(error.value)[1] == 409
+    assert link_session.query(ShiftReportMaterials).count() == 1
+    assert link_session.query(ProjectMaterials).count() == 1
+    assert link_session.query(ProjectWorks).count() == 1
 
 
 def test_unused_specification_can_be_deleted(link_session, scenario):

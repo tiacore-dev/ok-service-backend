@@ -13,6 +13,7 @@
 - [docs/shift-report-browser-audit.md](./docs/shift-report-browser-audit.md) - идентификаторы браузера начала, завершения и редактирования смены.
 - [docs/shift-report-details-rules.md](./docs/shift-report-details-rules.md) - правила расчёта статистики и статуса `project_work` в ответах `shift_report_details`.
 - [docs/shift-report-materials-rules.md](./docs/shift-report-materials-rules.md) - связь расхода с материалами спецификации, миграция и синхронизация.
+- [docs/project-material-work-link.md](./docs/project-material-work-link.md) - связь материала спецификации с работой: PATCH-семантика `project_work`, запрет удаления связанной работы (`409`), конкурентность.
 - [docs/project-work-statistics-cache.md](./docs/project-work-statistics-cache.md) - проектирование Redis-кэша агрегированной статистики по работам проекта.
 - [docs/project-material-statistics-cache.md](./docs/project-material-statistics-cache.md) - Redis-кэш и контракт агрегированной статистики по материалам проекта.
 - [docs/object-statistics.md](./docs/object-statistics.md) - контракт статистики приемок и выполнения работ по объекту.

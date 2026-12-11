@@ -23,6 +23,7 @@ from app.database.models import (
 )
 from app.domain.project_materials.policies import (
     ensure_project_material_identity_unchanged,
+    ensure_project_work_in_project,
 )
 from app.domain.material_categories import (
     MaterialCategoryNotEmptyError,
@@ -223,10 +224,33 @@ class WorkMaterialRelationsManager(BaseDBManager):
         return WorkMaterialRelations
 
 
+def _lock_linked_project_work(session, project, project_work):
+    """FOR SHARE makes a concurrent work delete wait, or see this link."""
+    if project_work is None:
+        return
+    owner = (
+        session.query(ProjectWorks.project)
+        .filter(ProjectWorks.project_work_id == project_work)
+        .with_for_update(read=True)
+        .scalar()
+    )
+    ensure_project_work_in_project(owner, project)
+
+
 class ProjectMaterialsManager(BaseDBManager):
     @property
     def model(self):
         return ProjectMaterials
+
+    def add(self, **kwargs):
+        with self.session_scope() as session:
+            _lock_linked_project_work(
+                session, kwargs.get("project"), kwargs.get("project_work")
+            )
+            record = ProjectMaterials(**kwargs)
+            session.add(record)
+            session.flush()
+            return record.to_dict()
 
     def delete(self, record_id):
         # Preserve the original IntegrityError for the web layer's 409 mapping.
@@ -272,6 +296,13 @@ class ProjectMaterialsManager(BaseDBManager):
             ensure_project_material_identity_unchanged(
                 used=used, current_identity=current_identity, target_identity=target_identity
             )
+            target_project, _, target_work = target_identity
+            # Compare as text: record holds UUIDs, callers may pass strings.
+            if (str(record.project), str(record.project_work)) != (
+                str(target_project),
+                str(target_work),
+            ):
+                _lock_linked_project_work(session, target_project, target_work)
             for key, value in filtered_kwargs.items():
                 setattr(record, key, value)
                 flag_modified(record, key)

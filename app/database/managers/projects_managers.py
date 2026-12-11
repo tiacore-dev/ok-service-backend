@@ -30,6 +30,7 @@ from app.database.models import (
 from app.domain.project_materials.policies import (
     ensure_project_material_identity_unchanged,
 )
+from app.domain.project_works import ProjectWorkInUseError
 from app.domain.projects import ProjectStatus, ProjectValidationError
 
 logger = logging.getLogger("ok_service")
@@ -1349,7 +1350,9 @@ class ProjectWorksManager(BaseDBManager):
     def model(self):
         return ProjectWorks
 
-    def _sync_project_materials(self, session, project_work, created_by):
+    def _sync_project_materials(
+        self, session, project_work, created_by, remove_obsolete=True
+    ):
         existing = (
             session.query(ProjectMaterials)
             .filter(ProjectMaterials.project_work == project_work.project_work_id)
@@ -1369,7 +1372,7 @@ class ProjectWorksManager(BaseDBManager):
         )
         desired_materials = {relation.material for relation in relations}
         for row in existing:
-            if row.material not in desired_materials:
+            if row.material not in desired_materials and remove_obsolete:
                 # The FK rejects removal of specification rows used by actuals.
                 session.delete(row)
             elif row.project != project_work.project:
@@ -1445,26 +1448,49 @@ class ProjectWorksManager(BaseDBManager):
             if not record:
                 return None
 
+            changed = {
+                key
+                for key, value in filtered_kwargs.items()
+                if getattr(record, key) != value and str(getattr(record, key)) != str(value)
+            }
             for key, value in filtered_kwargs.items():
                 setattr(record, key, value)
 
             session.flush()
-            self._sync_project_materials(session, record, record.created_by)
+            # Name, price or signing must not touch linked specification materials.
+            if changed & {"work", "quantity", "project"}:
+                self._sync_project_materials(
+                    session,
+                    record,
+                    record.created_by,
+                    remove_obsolete="work" in changed,
+                )
             return record.to_dict()
 
     def delete(self, record_id):
         with self.session_scope() as session:
+            # FOR UPDATE blocks concurrent material links (their FK check needs
+            # FOR KEY SHARE) until this delete commits or rolls back.
             record = (
                 session.query(self.model)
                 .filter(self.model.project_work_id == record_id)
+                .with_for_update()
                 .first()
             )
             if not record:
                 return None
 
-            session.query(ProjectMaterials).filter(
-                ProjectMaterials.project_work == record.project_work_id
-            ).delete(synchronize_session=False)
+            linked = (
+                session.query(ProjectMaterials)
+                .filter(ProjectMaterials.project_work == record.project_work_id)
+                .count()
+            )
+            if linked:
+                raise ProjectWorkInUseError(
+                    f"Cannot delete project work: {linked} project material(s) are "
+                    "linked to it. Unlink them (set project_work to null) or "
+                    "delete them first."
+                )
             session.delete(record)
             session.flush()
             return record.to_dict()

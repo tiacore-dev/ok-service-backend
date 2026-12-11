@@ -23,6 +23,7 @@ from app.decorators import api_key_or_jwt_required, user_forbidden
 from app.domain.project_materials import ProjectMaterialInUseError
 from app.domain.project_works import (
     ProjectWorkForbiddenError,
+    ProjectWorkInUseError,
     ProjectWorkNotFoundError,
     ProjectWorkValidationError,
 )
@@ -189,7 +190,7 @@ def _actor(current_user: dict[str, Any]) -> ProjectWorkActor:
 
 
 def _map_error(error: Exception):
-    if isinstance(error, ProjectMaterialInUseError):
+    if isinstance(error, (ProjectMaterialInUseError, ProjectWorkInUseError)):
         return {"msg": str(error)}, 409
     if isinstance(error, (ProjectWorkNotFoundError, ShiftReportNotFoundError)):
         return {"msg": str(error)}, 404
@@ -357,6 +358,12 @@ class ProjectWorkSoftDelete(Resource):
 @project_work_ns.route("/<string:project_work_id>/delete/hard")
 class ProjectWorkHardDelete(Resource):
     @api_key_or_jwt_required
+    @project_work_ns.doc(
+        responses={
+            409: "Project materials are still linked to the work (unlink them "
+            "first), or other dependent data exists"
+        }
+    )
     @user_forbidden
     @project_work_ns.marshal_with(project_work_msg_model)
     def delete(self, project_work_id):
