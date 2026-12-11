@@ -69,8 +69,9 @@ def upgrade() -> None:
             ).all()
         }
         keys = bind.execute(sa.text("SELECT api_key_id FROM api_keys")).all()
-        bind.execute(
-            sa.insert(relations),
+        # bulk_insert skips an empty list; execute(insert, []) inserts a NULL row.
+        op.bulk_insert(
+            relations,
             [
                 {
                     "id": uuid4(),

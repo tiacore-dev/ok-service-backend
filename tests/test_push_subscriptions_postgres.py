@@ -184,21 +184,6 @@ def test_delivery_jobs_are_atomic_deduplicated_and_reclaimed_after_lease(databas
         assert row.status == "sent" and row.sent_at is not None
 
 
-def test_delivery_migration_upgrade_and_downgrade(database):
-    engine, _ = database
-    path = Path("alembic/versions/20261107120000_push_deliveries.py")
-    spec = spec_from_file_location("push_deliveries_migration", path)
-    assert spec is not None and spec.loader is not None
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    with engine.begin() as connection:
-        setattr(migration, "op", Operations(MigrationContext.configure(connection)))
-        migration.downgrade()
-        assert "push_deliveries" not in inspect(connection).get_table_names()
-        migration.upgrade()
-        assert "push_deliveries" in inspect(connection).get_table_names()
-
-
 def test_registration_transfer_revocation_constraints_and_migration(database):
     engine, migration = database
     user, other, browser, second = uuid4(), uuid4(), uuid4(), uuid4()

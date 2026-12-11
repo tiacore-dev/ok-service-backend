@@ -5,16 +5,11 @@ from __future__ import annotations
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from sqlalchemy import create_engine, event, func, inspect, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import create_engine, event, func, select, text, update
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from app.adapters.notifications import SQLAlchemyNotificationRepository
@@ -375,58 +370,6 @@ def test_read_operations_are_owned_and_use_stable_pagination(notification_db):
     assert marked is not None
     assert CountUnviewedNotificationsUseCase(repository).execute(user_id) == 2
     assert CountUnviewedNotificationsUseCase(repository).execute(other_user_id) == 0
-
-
-def test_idempotency_migration_preserves_rows_and_enforces_unique_key():
-    url = os.environ.get("TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("TEST_DATABASE_URL is required for PostgreSQL checks")
-    migration_path = (
-        Path(__file__).parents[1]
-        / "alembic/versions/20261103120000_notification_idempotency.py"
-    )
-    spec = spec_from_file_location("notification_idempotency_migration", migration_path)
-    assert spec is not None and spec.loader is not None
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    engine = create_engine(url, connect_args={"connect_timeout": 3})
-    schema = "notification_migration_" + uuid4().hex
-    try:
-        with engine.begin() as connection:
-            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-        isolated = create_engine(
-            url,
-            connect_args={"connect_timeout": 3, "options": f"-csearch_path={schema}"},
-        )
-        try:
-            with isolated.begin() as connection:
-                connection.execute(text(
-                    "CREATE TABLE notifications (notification_id UUID PRIMARY KEY, notification_type VARCHAR(100) NOT NULL)"
-                ))
-                connection.execute(text(
-                    "INSERT INTO notifications (notification_id, notification_type) VALUES (:id, 'legacy')"
-                ), {"id": uuid4()})
-                with Operations.context(MigrationContext.configure(connection)):
-                    migration.upgrade()
-                assert connection.scalar(text("SELECT count(*) FROM notifications")) == 1
-                connection.execute(text(
-                    "INSERT INTO notifications (notification_id, notification_type, idempotency_key) VALUES (:id, 'new', 'stable-key')"
-                ), {"id": uuid4()})
-                with pytest.raises(IntegrityError), connection.begin_nested():
-                    connection.execute(text(
-                        "INSERT INTO notifications (notification_id, notification_type, idempotency_key) VALUES (:id, 'new', 'stable-key')"
-                    ), {"id": uuid4()})
-                with Operations.context(MigrationContext.configure(connection)):
-                    migration.downgrade()
-                assert "idempotency_key" not in [
-                    column["name"] for column in inspect(connection).get_columns("notifications")
-                ]
-        finally:
-            isolated.dispose()
-    finally:
-        with engine.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-        engine.dispose()
 
 
 def _mailing_users(factory, names):

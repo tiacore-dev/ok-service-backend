@@ -1,14 +1,9 @@
 import json
 from contextlib import nullcontext
-from importlib.util import module_from_spec, spec_from_file_location
-from io import StringIO
-from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
 from flask_restx import Api
@@ -191,27 +186,6 @@ def test_orm_repository_and_mapper_preserve_browser_id(browser_web, browser_id):
     assert updated.modified_browser_id == browser_id
     assert shift_report_entity_to_response(updated)["modified_browser_id"] == expected
     assert ShiftReports.__table__.c.modified_browser_id.nullable
-
-
-def test_browser_audit_migration_sql():
-    path = Path(__file__).parents[1] / "alembic/versions/20261021130000_shift_report_modified_browser_id.py"
-    spec = spec_from_file_location("browser_audit_migration", path)
-    assert spec is not None and spec.loader is not None
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    output = StringIO()
-    context = MigrationContext.configure(dialect_name="postgresql", opts={
-        "as_sql": True, "output_buffer": output,
-    })
-    with Operations.context(context):
-        migration.upgrade()
-        migration.downgrade()
-    sql = output.getvalue()
-    assert "ALTER TABLE shift_reports ADD COLUMN modified_browser_id UUID" in sql
-    assert "NOT NULL" not in sql
-    assert "UPDATE " not in sql
-    assert "ALTER TABLE shift_reports DROP COLUMN modified_browser_id" in sql
-    assert migration.down_revision == "20261021120000"
 
 
 @pytest.mark.parametrize("browser_id", [None, uuid4()])

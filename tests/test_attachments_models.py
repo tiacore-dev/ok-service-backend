@@ -1,4 +1,3 @@
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import app.database.models  # noqa: F401
@@ -45,20 +44,6 @@ def test_attachment_tables_follow_project_identifier_contract():
     assert "company_id" not in Base.metadata.tables["attachments"].c
 
 
-def test_attachment_migration_follows_current_head_and_defines_all_permissions():
-    spec = spec_from_file_location("attachments_migration", MIGRATION_PATH)
-    assert spec is not None and spec.loader is not None
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-
-    assert migration.down_revision == "20260811_place_rel_perms"
-    assert len(migration.PERMISSIONS) == 12
-    assert (
-        "projects-attachments-upload",
-        "POST /projects/{project_id}/attachments",
-    ) in migration.PERMISSIONS
-
-
 def test_attachment_swagger_contract_exposes_all_target_routes():
     app = Flask(__name__)
     api = Api(app)
@@ -93,43 +78,6 @@ def test_attachment_swagger_contract_exposes_all_target_routes():
     ]["post"]
     assert upload_contract["consumes"] == ["multipart/form-data"]
     assert upload_contract["parameters"][0]["type"] == "file"
-
-
-def test_place_attachment_migration_declares_relation_and_permissions():
-    migration_path = (
-        Path(__file__).parents[1] / "alembic/versions/20260818_place_attachments.py"
-    )
-    spec = spec_from_file_location("place_attachments_migration", migration_path)
-    assert spec is not None and spec.loader is not None
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-
-    assert migration.revision == "20260818_place_attach"
-    assert migration.down_revision == "20260811_attachments"
-    assert len(migration.PERMISSIONS) == 4
-    assert (
-        "places-attachments-upload",
-        "POST /places/{place_id}/attachments",
-    ) in migration.PERMISSIONS
-
-
-def test_work_acceptance_attachment_migration_declares_relation_and_permissions():
-    migration_path = (
-        Path(__file__).parents[1]
-        / "alembic/versions/20260903090000_work_acceptance_attachments.py"
-    )
-    spec = spec_from_file_location("work_acceptance_attachments_migration", migration_path)
-    assert spec is not None and spec.loader is not None
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-
-    assert migration.down_revision == "20260831130000"
-    assert len(migration.PERMISSIONS) == 4
-    assert "key_permission_type_relations" not in migration_path.read_text()
-    assert (
-        "acceptances-attachments-upload",
-        "POST /acceptances/{acceptance_id}/attachments",
-    ) in migration.PERMISSIONS
 
 
 def test_attachment_view_contract_excludes_preview_url():

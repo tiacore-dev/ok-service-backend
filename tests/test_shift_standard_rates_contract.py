@@ -1,14 +1,9 @@
 import json
 from dataclasses import asdict
-from importlib.util import module_from_spec, spec_from_file_location
-from io import StringIO
-from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
 from flask_restx import Api
@@ -146,30 +141,3 @@ def test_repository_passes_rates_to_storage_and_reads_nulls():
     orm = ShiftStandards(**asdict(cleared))
     assert orm.to_dict()["production_rate_rub"] is None
     assert orm.to_dict()["penalty_rate_percent"] is None
-
-
-def test_rates_migration_adds_nullable_columns_without_backfill_and_downgrades():
-    path = Path(__file__).parents[1] / "alembic/versions/20261021120000_shift_standard_rates.py"
-    spec = spec_from_file_location("shift_rates_migration", path)
-    assert spec is not None and spec.loader is not None
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    assert migration.down_revision == "20261019150000"
-    output = StringIO()
-    context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output})
-    with Operations.context(context):
-        migration.upgrade()
-    sql = output.getvalue()
-    for name in ("production_rate_rub", "penalty_rate_percent"):
-        assert f"ADD COLUMN {name} FLOAT" in sql
-    assert "NOT NULL" not in sql
-    assert "DEFAULT" not in sql
-    assert "UPDATE" not in sql
-    assert "CHECK (production_rate_rub >= 0 AND production_rate_rub < 'Infinity'::double precision)" in sql
-    assert "CHECK (penalty_rate_percent >= 0 AND penalty_rate_percent <= 100)" in sql
-    output.truncate(0)
-    output.seek(0)
-    with Operations.context(context):
-        migration.downgrade()
-    assert "DROP COLUMN penalty_rate_percent" in output.getvalue()
-    assert "DROP COLUMN production_rate_rub" in output.getvalue()

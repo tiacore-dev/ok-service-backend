@@ -56,8 +56,9 @@ def upgrade() -> None:
                 ).bindparams(permission_id=permission_id)
             ).all()
         }
-        bind.execute(
-            sa.insert(relations),
+        # bulk_insert skips an empty list; execute(insert, []) inserts a NULL row.
+        op.bulk_insert(
+            relations,
             [
                 {
                     "id": uuid4(),
