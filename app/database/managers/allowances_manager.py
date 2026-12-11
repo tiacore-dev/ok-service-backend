@@ -105,7 +105,11 @@ class AllowancesManager(BaseDBManager):
                 # Explicit links only: the link editor saves this list back.
                 query = query.where(self._linked(project_id))
             if available_for_project_id is not None:
-                query = query.where(self._on_project(available_for_project_id))
+                # Same rule as shift validation (_available_rows): archived is never offered.
+                query = query.where(
+                    Allowances.is_active.is_(True),
+                    self._on_project(available_for_project_id),
+                )
             query = query.order_by(Allowances.name).offset(offset).limit(limit)
             return [record.to_dict() for record in session.scalars(query)]
 

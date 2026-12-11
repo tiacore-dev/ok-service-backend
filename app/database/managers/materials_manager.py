@@ -244,16 +244,14 @@ class WorkMaterialRelationsManager(BaseDBManager):
         return WorkMaterialRelations
 
 
-def _lock_linked_project_work(session, project, project_work):
+def _lock_linked_project_work(session, project, project_work, *, lock=True):
     """FOR SHARE makes a concurrent work delete wait, or see this link."""
     if project_work is None:
         return
-    owner = (
-        session.query(ProjectWorks.project)
-        .filter(ProjectWorks.project_work_id == project_work)
-        .with_for_update(read=True)
-        .scalar()
+    query = session.query(ProjectWorks.project).filter(
+        ProjectWorks.project_work_id == project_work
     )
+    owner = (query.with_for_update(read=True) if lock else query).scalar()
     ensure_project_work_in_project(owner, project)
 
 
@@ -318,11 +316,15 @@ class ProjectMaterialsManager(BaseDBManager):
             )
             target_project, _, target_work = target_identity
             # Compare as text: record holds UUIDs, callers may pass strings.
-            if (str(record.project), str(record.project_work)) != (
-                str(target_project),
-                str(target_work),
-            ):
+            if str(record.project_work) != str(target_work):
                 _lock_linked_project_work(session, target_project, target_work)
+            elif str(record.project) != str(target_project):
+                # Same work, already linked: delete sees the link, and the work's
+                # material sync waits on this row. FOR SHARE here would invert the
+                # work -> material lock order and deadlock with that sync.
+                _lock_linked_project_work(
+                    session, target_project, target_work, lock=False
+                )
             for key, value in filtered_kwargs.items():
                 setattr(record, key, value)
                 flag_modified(record, key)

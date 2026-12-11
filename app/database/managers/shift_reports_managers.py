@@ -970,6 +970,8 @@ class ShiftReportsDetailsManager(ShiftManager):
             raise ShiftReportNotFoundError("Shift report not found")
         if shift.leave_id is not None:
             raise ShiftReportConflictError("Shift report linked to leave cannot be changed")
+        if shift.deleted:
+            raise ShiftReportConflictError("Deleted shift report cannot be changed")
         if shift.signed and not allow_signed:
             raise ShiftReportForbiddenError("User cannot edit signed shift report")
 

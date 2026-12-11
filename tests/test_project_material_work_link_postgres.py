@@ -281,3 +281,78 @@ def test_delete_waits_for_concurrent_link_and_is_rejected(
     db_session.expire_all()
     assert db_session.get(ProjectWorks, UUID(work_id)) is not None
     assert db_session.query(ProjectMaterials).count() == 1
+
+
+def _wait_for_lock_wait(timeout=5.0):
+    """Poll until some backend waits on a row lock (no fixed sleep)."""
+    from sqlalchemy import text
+
+    from app.database.db_globals import engine
+
+    deadline = time.monotonic() + timeout
+    with engine.connect() as probe:
+        while time.monotonic() < deadline:
+            waiting = probe.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            ).scalar()
+            if waiting:
+                return
+            time.sleep(0.02)
+    raise AssertionError("no backend started waiting on a lock")
+
+
+def test_material_project_edit_does_not_deadlock_with_work_material_sync(
+    make_work, other_project, seed_project, seed_material, seed_user, db_session
+):
+    """Work edit locks work -> materials; material edit must not lock material -> work."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session as OrmSession
+
+    from app.database.db_globals import engine
+    from app.database.managers.materials_manager import ProjectMaterialsManager
+    from app.database.managers.projects_managers import ProjectWorksManager
+    from app.database.models import ProjectMaterials, ProjectWorks
+    from app.domain.project_materials import ProjectMaterialValidationError
+
+    work_id = make_work(seed_project["project_id"])
+    kwargs = _material_kwargs(seed_project, seed_material, seed_user, work_id)
+    ProjectMaterialsManager().add(**kwargs)
+    material_id = kwargs["project_material_id"]
+
+    with OrmSession(bind=engine) as editor:
+        # First statement of ProjectMaterialsManager.update: the material row lock.
+        editor.execute(
+            select(ProjectMaterials)
+            .where(ProjectMaterials.project_material_id == material_id)
+            .with_for_update()
+        )
+        outcome = {}
+
+        def edit_work():
+            from app.database.db_globals import Session
+
+            try:
+                outcome["result"] = ProjectWorksManager().update(UUID(work_id), quantity=5)
+            except Exception as error:  # noqa: BLE001 - the test inspects it
+                outcome["error"] = error
+            finally:
+                Session.remove()
+
+        thread = threading.Thread(target=edit_work)
+        thread.start()
+        _wait_for_lock_wait()  # work row locked, waiting for the material row
+        with pytest.raises(ProjectMaterialValidationError):
+            ProjectMaterialsManager(session=editor).update(
+                material_id,
+                project=UUID(other_project),
+                project_work=UUID(work_id),
+            )
+        editor.rollback()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert "error" not in outcome, outcome
+    db_session.expire_all()
+    assert db_session.get(ProjectWorks, UUID(work_id)).quantity == 5

@@ -365,6 +365,19 @@ def test_shift_linked_to_leave_unknown_shift_and_unavailable_work(
     assert counts(db_session) == (0, 0)
 
 
+def test_deleted_shift_rejects_new_import_but_replay_still_succeeds(client, jwt_token_admin, db_session, shift_id, pw):
+    first = post(client, jwt_token_admin, shift_id, item(pw, 1), key="before-delete")
+    assert first.status_code == 200, first.json
+    db_session.get(ShiftReports, UUID(shift_id)).deleted = True
+    db_session.commit()
+
+    replay = post(client, jwt_token_admin, shift_id, item(pw, 1), key="before-delete")
+    assert (replay.status_code, replay.json) == (200, first.json)
+    response = post(client, jwt_token_admin, shift_id, item(pw, 2))
+    assert (response.status_code, response.json["msg"]) == (409, "Deleted shift report cannot be changed")
+    assert counts(db_session) == (1, 0)
+
+
 # --- idempotency and concurrency ----------------------------------------------------
 
 
@@ -402,6 +415,52 @@ def test_concurrent_requests(client, jwt_token_admin, db_session, make_shift, pw
     # One keyed batch + two unkeyed; percentage allowance priced on the final base.
     assert counts(db_session) == (3, 0)
     assert percentage_amount(db_session, shift) == [D("30.00")]
+
+
+def test_material_rebind_waits_for_running_import_then_is_rejected(db_session, shift_id, pw, make_work, make_material, seed_admin):
+    """FOR KEY SHARE of the import blocks the FOR UPDATE of a material edit until commit."""
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    from app.database.db_globals import engine
+    from app.database.managers.materials_manager import ProjectMaterialsManager
+    from app.database.managers.shift_reports_managers import ShiftReportsDetailsManager
+    from app.domain.project_materials import ProjectMaterialInUseError
+    from app.use_cases.shift_reports.dto import (
+        ImportShiftMaterialCommand,
+        ImportShiftWorkCommand,
+    )
+    from tests.test_project_material_work_link_postgres import _wait_for_lock_wait
+
+    material = make_material(pw)
+    pw2 = make_work()
+    outcome = {}
+
+    def rebind():
+        from app.database.db_globals import Session
+
+        try:
+            outcome["result"] = ProjectMaterialsManager().update(UUID(material), project_work=UUID(pw2))
+        except Exception as error:  # noqa: BLE001 - the test inspects it
+            outcome["error"] = error
+        finally:
+            Session.remove()
+
+    with OrmSession(bind=engine) as importer:
+        ShiftReportsDetailsManager(session=importer).import_details(
+            importer, UUID(shift_id),
+            (ImportShiftWorkCommand(UUID(pw), D(1), (ImportShiftMaterialCommand(UUID(material), D(1)),)),),
+            UUID(seed_admin["user_id"]), allow_signed=True,
+        )
+        thread = threading.Thread(target=rebind)
+        thread.start()
+        _wait_for_lock_wait()
+        importer.commit()
+    thread.join(10)
+    assert isinstance(outcome.get("error"), ProjectMaterialInUseError), outcome
+    db_session.expire_all()
+    assert str(db_session.get(ProjectMaterials, UUID(material)).project_work) == pw
 
 
 # --- manual consumption lifecycle -----------------------------------------------------

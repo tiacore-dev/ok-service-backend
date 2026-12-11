@@ -138,6 +138,8 @@ is_active AND (is_default OR есть строка project_allowances для с�
 - Одно правило для всех мест — `AllowancesManager._on_project`: фильтр
   `GET /allowances/all?available_for_project_id=`, ручной выбор при создании и правке,
   автоматический выбор, перенос смены.
+- Архивная надбавка (`is_active = false`) недоступна нигде: фильтр
+  `available_for_project_id` скрывает её и без `is_active=true`.
 
 Проверку делает бэкенд в транзакции создания/правки смены. Изменение
 доступности (флаг, привязка, архивация) не трогает уже применённые снимки.
@@ -225,7 +227,7 @@ GET /allowances/{allowance_id}/view
 ```
 
 ```http
-GET /allowances/all?available_for_project_id=<uuid>&is_active=true  # выбор для новой смены:
+GET /allowances/all?available_for_project_id=<uuid>   # выбор для новой смены: активные
                                                        # по умолчанию + привязанные, без дублей
 GET /allowances/all?project_id=<uuid>                  # только явные привязки (редактор
                                                        # привязок: сохраняет этот список обратно)

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- Предрелизный аудит:
+  - `GET /allowances/all?available_for_project_id=` больше не возвращает
+    архивные надбавки (раньше — только при `&is_active=true`). Теперь
+    совпадает с проверкой при применении надбавки к смене. Фильтр
+    `project_id` и снимки не изменились.
+  - `POST /shift_reports/import` в удалённую смену — `409 Deleted shift
+    report cannot be changed`. Повтор с тем же `Idempotency-Key` — прежний
+    `200`.
+  - Исправлена взаимоблокировка: правка `project` материала спецификации
+    при той же `project_work` брала `FOR SHARE` работы после блокировки
+    материала, а правка работы блокирует их в обратном порядке. Теперь
+    в этом случае работа читается без блокировки.
+
 - Тесты миграций собраны в `tests/migrations/` (политика:
   [docs/migration-testing.md](docs/migration-testing.md)). Общий набор:
   одна голова и одна база истории, `alembic upgrade head` на пустой

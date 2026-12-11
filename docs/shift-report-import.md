@@ -131,6 +131,8 @@
 - **Права и статус смены** — как у `PATCH /shift_reports/{id}/edit`: `user`
   заполняет только свою неподписанную смену; `admin`/`manager`/`project-leader`
   могут заполнять и подписанную. Смена, связанная с отсутствием, не меняется.
+  Удалённая (`deleted = true`) смена — `409 Deleted shift report cannot be
+  changed`; повтор с тем же `Idempotency-Key` по-прежнему возвращает `200`.
   `created_by` строк — текущий пользователь.
 - API-ключу нужно отдельное право `shift-reports-import`
   (`POST /shift_reports/import`). Bootstrap добавляет его в справочник; ключам

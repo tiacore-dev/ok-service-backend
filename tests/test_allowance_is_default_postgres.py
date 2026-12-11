@@ -112,16 +112,18 @@ def test_swagger_documents_the_flag(test_app):
         ("plain_linked", True),
         ("plain_unlinked", False),
         ("default_inactive", False),
+        ("inactive_linked", False),
     ],
 )
 def test_project_list_and_manual_selection_agree(client, jwt_token_admin, db_session, add_allowance, flag, seed_user, seed_project, work_line, kind, available):
     allowance_id = add_allowance("X", available=kind.endswith("_linked"))
     if kind.startswith("default"):
         flag(allowance_id, is_default=True)
-    if kind == "default_inactive":
+    if "inactive" in kind:
         flag(allowance_id, is_active=False)
 
-    offered = listed(client, jwt_token_admin, f"available_for_project_id={seed_project['project_id']}&is_active=true")
+    # No is_active filter: the availability selector alone must hide archived rows.
+    offered = listed(client, jwt_token_admin, f"available_for_project_id={seed_project['project_id']}")
     assert offered == ([allowance_id] if available else [])  # a linked default is listed once
     response = create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line, allowances=[allowance_id]))
     if available:
