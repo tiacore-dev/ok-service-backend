@@ -8,6 +8,7 @@ from marshmallow import (
     validates_schema,
 )
 
+from app.schemas.shift_report_material_schemas import validate_positive_quantity
 from app.schemas.validators import (
     validate_project_exists,
     validate_project_work_exists,
@@ -251,3 +252,31 @@ class ShiftReportFilterSchema(Schema):
 
             data[field_name] = [str(val).strip() for val in values if str(val).strip()]
         return data
+
+
+class ShiftReportImportMaterialSchema(Schema):
+    """OK-178: actual consumption of one project material row."""
+
+    project_material = fields.UUID(required=True)
+    quantity = fields.Float(required=True, validate=[validate_positive_quantity])
+
+
+class ShiftReportImportItemSchema(Schema):
+    """OK-178: one completed work and only the materials actually used for it."""
+
+    project_work = fields.UUID(required=True)
+    quantity = fields.Float(required=True, validate=[validate_positive_quantity])
+    materials = fields.List(
+        fields.Nested(ShiftReportImportMaterialSchema), load_default=list
+    )
+
+
+class ShiftReportImportSchema(Schema):
+    """OK-178: `POST /shift_reports/import`. Unknown keys are rejected (RAISE)."""
+
+    shift_report = fields.UUID(required=True)
+    items = fields.List(
+        fields.Nested(ShiftReportImportItemSchema),
+        required=True,
+        validate=validate.Length(min=1),
+    )

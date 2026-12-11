@@ -31,6 +31,8 @@ from app.domain.shift_reports import (
 from app.use_cases.shift_reports.dto import (
     CreateShiftReportCommand,
     CreateShiftReportDetailPayload,
+    ImportedShiftWork,
+    ImportShiftReportCommand,
     ShiftReportIdempotency,
     UpdateShiftReportCommand,
     UpdateShiftReportDetailCommand,
@@ -368,6 +370,55 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
         self._recalculate(entity.shift_report_project)
         return entity
 
+    def import_shift_report_works(
+        self,
+        command: ImportShiftReportCommand,
+        idempotency: ShiftReportIdempotency | None,
+        *,
+        allow_signed: bool,
+    ) -> list[ImportedShiftWork]:
+        with self.details_manager.session_scope() as session:
+            stored = (
+                self._claim_idempotency_key(session, idempotency)
+                if idempotency is not None
+                else None
+            )
+            if stored is None:
+                created = self.details_manager.import_details(
+                    session,
+                    command.shift_report,
+                    command.items,
+                    command.created_by,
+                    allow_signed=allow_signed,
+                )
+                result = [
+                    ImportedShiftWork(detail_id, tuple(material_ids))
+                    for detail_id, material_ids in created
+                ]
+                if idempotency is not None:
+                    session.execute(
+                        update(ShiftReportCreateRequests)
+                        .where(
+                            ShiftReportCreateRequests.idempotency_key
+                            == idempotency.key
+                        )
+                        .values(shift_report_ids=_flatten_import(result))
+                    )
+            else:
+                result = _unflatten_import(stored, command)
+        self._refresh_statistics(shift_report_ids=[command.shift_report])
+        return result
+
+    def find_imported_shift_report_works(
+        self, idempotency: ShiftReportIdempotency, command: ImportShiftReportCommand
+    ) -> list[ImportedShiftWork] | None:
+        with self.reports_manager.session_scope() as session:
+            stored = self._stored_result(session, idempotency)
+        if stored is None:
+            return None
+        self._refresh_statistics(shift_report_ids=[command.shift_report])
+        return _unflatten_import(stored, command)
+
     def get_shift_report_detail(
         self, shift_report_detail_id: UUID
     ) -> ShiftReportDetail | None:
@@ -409,3 +460,24 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
     def list_shift_report_details(self, **filters) -> list[ShiftReportDetail]:
         records = self.details_manager.get_all_filtered(**filters)
         return [shift_report_detail_dict_to_entity(item) for item in records]
+
+
+# The import reuses `shift_report_create_requests` (its key is scoped by
+# operation): `shift_report_ids` holds detail ids, then material ids, in request
+# order. A replay has the same request, so the item sizes rebuild the result.
+def _flatten_import(result: list[ImportedShiftWork]) -> list[UUID]:
+    return [item.shift_report_detail_id for item in result] + [
+        material_id for item in result for material_id in item.shift_report_material_ids
+    ]
+
+
+def _unflatten_import(
+    ids: list[UUID], command: ImportShiftReportCommand
+) -> list[ImportedShiftWork]:
+    details, materials = ids[: len(command.items)], iter(ids[len(command.items) :])
+    return [
+        ImportedShiftWork(
+            detail_id, tuple(next(materials) for _ in item.materials)
+        )
+        for detail_id, item in zip(details, command.items)
+    ]

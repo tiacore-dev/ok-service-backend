@@ -409,3 +409,73 @@ shift_report_filter_parser.add_argument(
 shift_report_filter_parser.add_argument(
     "comment", type=str, required=False, help="Filter by comment"
 )
+
+# OK-178: POST /shift_reports/import
+shift_report_import_material_model = Model(
+    "ShiftReportImportMaterial",
+    {
+        "project_material": fields.String(
+            required=True,
+            format="uuid",
+            description="Project material row of the shift specification linked "
+            "to the item's project_work (not a catalog material id)",
+        ),
+        "quantity": fields.Float(
+            required=True,
+            description="Actual consumption, > 0; independent of the work quantity "
+            "and of the plan. For 'шт.' it is floored to an integer",
+        ),
+    },
+)
+shift_report_import_item_model = Model(
+    "ShiftReportImportItem",
+    {
+        "project_work": fields.String(
+            required=True,
+            format="uuid",
+            description="Project work of the shift specification; the catalog work "
+            "is taken from it",
+        ),
+        "quantity": fields.Float(required=True, description="Completed quantity"),
+        "materials": fields.List(
+            fields.Nested(shift_report_import_material_model),
+            required=False,
+            description="Only these rows are saved; omitted or [] saves none. "
+            "Norms are not applied. A project_material may appear once per item",
+        ),
+    },
+)
+shift_report_import_model = Model(
+    "ShiftReportImport",
+    {
+        "shift_report": fields.String(
+            required=True, format="uuid", description="Existing shift to fill"
+        ),
+        "items": fields.List(
+            fields.Nested(shift_report_import_item_model), required=True, min_items=1
+        ),
+    },
+)
+shift_report_import_result_item_model = Model(
+    "ShiftReportImportResultItem",
+    {
+        "shift_report_detail_id": fields.String(required=True),
+        "shift_report_material_ids": fields.List(
+            fields.String(),
+            required=True,
+            description="Same order as the item's materials",
+        ),
+    },
+)
+shift_report_import_msg_model = Model(
+    "ShiftReportImportMessage",
+    {
+        "msg": fields.String(required=True),
+        "shift_report_id": fields.String(required=True),
+        "items": fields.List(
+            fields.Nested(shift_report_import_result_item_model),
+            required=True,
+            description="Same order as the request items",
+        ),
+    },
+)

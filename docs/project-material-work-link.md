@@ -29,7 +29,9 @@
 у них нельзя менять `project`, `material`, `project_work` (`409`).
 
 `GET /project_materials/all` и `GET /project_materials/{id}/view` отдают
-текущий `project_work` (UUID или `null`).
+текущий `project_work` (UUID или `null`) и `measurement_unit` — имя единицы
+материала каталога или `null` (OK-178). Материалы для выбора при заполнении
+смены: `GET /project_materials/all?project=...&project_work=...`.
 
 ## Изменение работы — `PATCH /project_works/{id}/edit`
 

@@ -12,7 +12,9 @@ from app.database.managers.allowances_manager import AllowancesManager
 from app.database.managers.project_material_matching import find_project_material_id, validate_shift_material_record
 from app.database.models import (
     Leaves,
+    Materials,
     Places,
+    ProjectMaterials,
     ProjectPlaceRelations,
     Projects,
     ShiftReportDetails,
@@ -30,13 +32,16 @@ from app.domain.allowances import (
     detail_payroll,
 )
 from app.domain.shift_report_materials import ShiftReportMaterialValidationError
+from app.domain.shift_report_materials.policies import normalize_material_quantity
 from app.domain.shift_reports import (
     ShiftReportConflictError,
     ShiftReportForbiddenError,
+    ShiftReportNotFoundError,
+    ShiftReportValidationError,
     ShiftReportWorkUnavailableError,
     calculate_distance_meters,
 )
-from app.domain.work_prices import is_unavailable_work_price
+from app.domain.work_prices import UNAVAILABLE_WORK_PRICE, is_unavailable_work_price
 
 logger = logging.getLogger("ok_service")
 
@@ -954,6 +959,121 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             raise
 
+    def import_details(self, session, shift_report_id, items, created_by, *, allow_signed):
+        """OK-178: add work lines with hand-entered consumption in the caller's transaction.
+
+        Only the submitted materials are written; norms are not applied. Returns
+        ``[(detail_id, [material_id, ...]), ...]`` in the order of ``items``.
+        """
+        shift = self._lock_shift(session, shift_report_id)
+        if shift is None:
+            raise ShiftReportNotFoundError("Shift report not found")
+        if shift.leave_id is not None:
+            raise ShiftReportConflictError("Shift report linked to leave cannot be changed")
+        if shift.signed and not allow_signed:
+            raise ShiftReportForbiddenError("User cannot edit signed shift report")
+
+        # FOR SHARE, as material links do: a concurrent delete of the work waits.
+        works = {
+            work.project_work_id: work
+            for work in session.query(ProjectWorks)
+            .filter(ProjectWorks.project_work_id.in_({i.project_work for i in items}))
+            .with_for_update(read=True)
+        }
+        materials = {
+            material.project_material_id: material
+            for material in session.query(ProjectMaterials)
+            .options(
+                joinedload(ProjectMaterials.materials).joinedload(
+                    Materials.measurement_unit_ref
+                )
+            )
+            .filter(
+                ProjectMaterials.project_material_id.in_(
+                    {m.project_material for i in items for m in i.materials}
+                )
+            )
+            .with_for_update(of=ProjectMaterials, read=True, key_share=True)
+        }
+        for index, item in enumerate(items):
+            work = works.get(item.project_work)
+            if work is None:
+                raise ShiftReportValidationError(f"items[{index}]: project work not found")
+            if work.project != shift.project:
+                raise ShiftReportValidationError(
+                    f"items[{index}]: project work belongs to another specification"
+                )
+            for material_item in item.materials:
+                material = materials.get(material_item.project_material)
+                if material is None:
+                    raise ShiftReportValidationError(
+                        f"items[{index}]: project material {material_item.project_material} not found"
+                    )
+                if material.project != shift.project:
+                    raise ShiftReportValidationError(
+                        f"items[{index}]: project material {material.project_material_id} "
+                        "belongs to another specification"
+                    )
+                if material.project_work != work.project_work_id:
+                    raise ShiftReportValidationError(
+                        f"items[{index}]: project material {material.project_material_id} "
+                        "is not linked to the project work"
+                    )
+
+        category = session.query(Users.category).filter(Users.user_id == shift.user).scalar()
+        unavailable = {
+            work_id
+            for (work_id,) in session.query(WorkPrices.work).filter(
+                WorkPrices.work.in_({work.work for work in works.values()}),
+                WorkPrices.category == category,
+                WorkPrices.deleted.is_(False),
+                WorkPrices.price == UNAVAILABLE_WORK_PRICE,
+            )
+        }
+        if unavailable:
+            raise ShiftReportWorkUnavailableError(unavailable)
+
+        result = []
+        for index, item in enumerate(items):
+            work = works[item.project_work]
+            detail = ShiftReportDetails(
+                shift_report_detail_id=uuid4(),
+                shift_report=shift_report_id,
+                project_work=work.project_work_id,
+                work=work.work,
+                quantity=item.quantity,
+                # shortcut: prices one line at a time (3 queries), fine for a few items per request.
+                summ=self.count_summ(work.work, shift_report_id, item.quantity, session),
+                created_by=created_by,
+                manual_materials=True,
+            )
+            session.add(detail)
+            material_ids = []
+            for material_item in item.materials:
+                material = materials[material_item.project_material]
+                unit = material.materials.measurement_unit_ref if material.materials else None
+                try:
+                    quantity = normalize_material_quantity(
+                        material_item.quantity, unit.name if unit else None
+                    )
+                except ShiftReportMaterialValidationError as error:
+                    raise ShiftReportValidationError(f"items[{index}]: {error}") from error
+                record = ShiftReportMaterials(
+                    shift_report_material_id=uuid4(),
+                    shift_report=shift_report_id,
+                    project_material=material.project_material_id,
+                    quantity=quantity,
+                    shift_report_detail=detail.shift_report_detail_id,
+                    created_by=created_by,
+                )
+                session.add(record)
+                material_ids.append(record.shift_report_material_id)
+            result.append((detail.shift_report_detail_id, material_ids))
+        session.flush()
+        # Once for the whole request: the final base prices percentage allowances.
+        AllowancesManager.reprice_percentages(session, shift_report_id)
+        return result
+
     def update_summ(self, work_id, quantity, percentages, session, user_id):
         """Пересчитывает сумму для конкретной работы.
 
@@ -1080,7 +1200,18 @@ class ShiftReportsDetailsManager(ShiftManager):
                     # first; raising here rolls the session back as well.
                     raise ShiftReportWorkUnavailableError([detail.work])
 
-                self._sync_shift_report_materials(session, detail, detail.created_by)
+                if detail.manual_materials:
+                    # OK-178: hand-entered consumption is kept as is, but must
+                    # still match the detail's project_work.
+                    for material in detail.shift_report_materials:
+                        try:
+                            validate_shift_material_record(session, material)
+                        except ShiftReportMaterialValidationError as error:
+                            raise ShiftReportConflictError(str(error)) from error
+                else:
+                    self._sync_shift_report_materials(
+                        session, detail, detail.created_by
+                    )
                 AllowancesManager.reprice_percentages(session, detail.shift_report)
                 session.commit()
                 logger.info(

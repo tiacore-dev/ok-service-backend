@@ -31,10 +31,14 @@ class SQLAlchemyProjectMaterialRepository(ProjectMaterialRepository):
         self, entities: list[ProjectMaterial]
     ) -> list[ProjectMaterial]:
         # One IN query per page, so the client never preloads the catalog.
-        names = self.materials_manager.get_names(item.material for item in entities)
-        return [
-            replace(item, material_name=names.get(item.material)) for item in entities
-        ]
+        names = self.materials_manager.get_names_and_units(
+            item.material for item in entities
+        )
+        result = []
+        for item in entities:
+            name, unit = names.get(item.material, (None, None))
+            result.append(replace(item, material_name=name, measurement_unit=unit))
+        return result
 
     def _recalculate(self, *project_ids: UUID | None) -> None:
         if self.statistics is not None:

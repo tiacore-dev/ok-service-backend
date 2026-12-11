@@ -242,6 +242,7 @@ API_KEY_PERMISSIONS = (
     ),
     ("shift-reports-create", "POST /shift_reports/add"),
     ("shift-reports-create-bulk", "POST /shift_reports/add-bulk"),
+    ("shift-reports-import", "POST /shift_reports/import"),
     ("shift-reports-delete-hard", "DELETE /shift_reports/{report_id}/delete/hard"),
     ("shift-reports-delete-soft", "PATCH /shift_reports/{report_id}/delete/soft"),
     ("shift-reports-edit", "PATCH /shift_reports/{report_id}/edit"),

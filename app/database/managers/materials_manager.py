@@ -12,6 +12,7 @@ from app.database.models import (
     AcceptanceStatusHistory,
     MaterialCategories,
     Materials,
+    MeasurementUnits,
     Objects,
     ProjectMaterials,
     Projects,
@@ -122,17 +123,22 @@ class MaterialsManager(BaseDBManager):
             session.flush()
             return record.to_dict()
 
-    def get_names(self, material_ids):
-        """Map catalog material id to name in one query, soft-deleted included."""
+    def get_names_and_units(self, material_ids):
+        """Map catalog material id to (name, unit name) in one query, soft-deleted included."""
         ids = list(set(material_ids))
         if not ids:
             return {}
         with self.session_scope() as session:
-            return dict(
-                session.query(Materials.material_id, Materials.name)
+            rows = (
+                session.query(Materials.material_id, Materials.name, MeasurementUnits.name)
+                .outerjoin(
+                    MeasurementUnits,
+                    MeasurementUnits.measurement_unit_id == Materials.measurement_unit,
+                )
                 .filter(Materials.material_id.in_(ids))
                 .all()
             )
+            return {material_id: (name, unit) for material_id, name, unit in rows}
 
 
 class MaterialCategoriesManager(BaseDBManager):

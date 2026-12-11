@@ -10,7 +10,12 @@ from hashlib import sha256
 
 from app.domain.shift_reports import ShiftReportValidationError
 
-from .dto import CreateShiftReportCommand, IdempotencyKey, ShiftReportIdempotency
+from .dto import (
+    CreateShiftReportCommand,
+    IdempotencyKey,
+    ImportShiftReportCommand,
+    ShiftReportIdempotency,
+)
 
 # Same alphabet and length as the notification bulk key.
 _KEY_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -19,7 +24,7 @@ _KEY_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 def shift_report_idempotency(
     operation: str,
     key: IdempotencyKey | None,
-    commands: Sequence[CreateShiftReportCommand],
+    commands: Sequence[CreateShiftReportCommand | ImportShiftReportCommand],
 ) -> ShiftReportIdempotency | None:
     if key is None:
         return None
@@ -34,10 +39,10 @@ def shift_report_idempotency(
     return ShiftReportIdempotency(scoped, sha256(request.encode()).hexdigest())
 
 
-def _fingerprint(command: CreateShiftReportCommand) -> dict:
+def _fingerprint(command: CreateShiftReportCommand | ImportShiftReportCommand) -> dict:
     data = asdict(command)
     # Empty lists hash as before they existed: retries across the release still match.
     for field in ("allowances", "excluded_allowances"):
-        if not data[field]:
+        if field in data and not data[field]:
             del data[field]
     return data

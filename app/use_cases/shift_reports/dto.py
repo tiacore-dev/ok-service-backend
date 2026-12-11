@@ -155,3 +155,31 @@ class UpdateShiftReportDetailCommand:
     project_work: UUID | None = None
     work: UUID | None = None
     quantity: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportShiftMaterialCommand:
+    project_material: UUID
+    quantity: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ImportShiftWorkCommand:
+    project_work: UUID
+    quantity: Decimal
+    materials: tuple[ImportShiftMaterialCommand, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ImportShiftReportCommand:
+    """OK-178: fill an existing shift with works and their actual consumption."""
+
+    shift_report: UUID
+    items: tuple[ImportShiftWorkCommand, ...]
+    created_by: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportedShiftWork:
+    shift_report_detail_id: UUID
+    shift_report_material_ids: tuple[UUID, ...]

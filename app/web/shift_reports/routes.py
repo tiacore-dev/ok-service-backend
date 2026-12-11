@@ -61,6 +61,11 @@ from app.routes.models.shift_report_models import (
     shift_report_detail_model,
     shift_report_edit_model,
     shift_report_filter_parser,
+    shift_report_import_item_model,
+    shift_report_import_material_model,
+    shift_report_import_model,
+    shift_report_import_msg_model,
+    shift_report_import_result_item_model,
     shift_report_model,
     shift_report_msg_model,
     shift_report_response,
@@ -79,6 +84,7 @@ from app.schemas.shift_report_schemas import (
     ShiftReportCreateSchema,
     ShiftReportEditSchema,
     ShiftReportFilterSchema,
+    ShiftReportImportSchema,
 )
 from app.use_cases.place_relations import PlaceRelationConflictError
 from app.use_cases.shift_reports import (
@@ -91,6 +97,10 @@ from app.use_cases.shift_reports import (
     DeleteShiftReportUseCase,
     GetShiftReportDetailUseCase,
     GetShiftReportUseCase,
+    ImportShiftMaterialCommand,
+    ImportShiftReportCommand,
+    ImportShiftReportWorksUseCase,
+    ImportShiftWorkCommand,
     ListShiftReportDetailsUseCase,
     ListShiftReportsUseCase,
     ShiftReportActor,
@@ -135,9 +145,19 @@ shift_report_ns.models[shift_report_user_model.name] = shift_report_user_model
 shift_report_ns.models[shift_report_updater_model.name] = shift_report_updater_model
 shift_report_ns.models[shift_report_detail_model.name] = shift_report_detail_model
 shift_report_ns.models[shift_report_create_model.name] = shift_report_create_model
-shift_report_ns.models[shift_report_bulk_create_model.name] = shift_report_bulk_create_model
+shift_report_ns.models[shift_report_bulk_create_model.name] = (
+    shift_report_bulk_create_model
+)
 shift_report_ns.models[shift_report_bulk_msg_model.name] = shift_report_bulk_msg_model
 shift_report_ns.models[shift_report_edit_model.name] = shift_report_edit_model
+for _model in (
+    shift_report_import_material_model,
+    shift_report_import_item_model,
+    shift_report_import_model,
+    shift_report_import_result_item_model,
+    shift_report_import_msg_model,
+):
+    shift_report_ns.models[_model.name] = _model
 shift_report_ns.models[shift_report_msg_model.name] = shift_report_msg_model
 shift_report_ns.models[shift_report_response.name] = shift_report_response
 shift_report_ns.models[attachment_uploader_model.name] = attachment_uploader_model
@@ -379,7 +399,9 @@ def _with_allowances(payloads: list[dict[str, Any]], *, include_unsigned: bool) 
     for payload, shift_report_id in zip(payloads, ids):
         payload["allowances"] = allowances.get(shift_report_id, [])
         # Same rows as shift_report_details_sum: signed only unless include_unsigned.
-        counted = not payload.get("deleted") and (include_unsigned or payload.get("signed"))
+        counted = not payload.get("deleted") and (
+            include_unsigned or payload.get("signed")
+        )
         parts = sums.get(shift_report_id, {}) if counted else {}
         percentage = Decimal(parts.get("percentage", 0))
         fixed = Decimal(parts.get("fixed", 0))
@@ -489,9 +511,9 @@ class ShiftReportAdd(Resource):
             )
             data = cast(ShiftReportCreatePayload, schema.load(raw_payload))
             command = _create_command(dict(data))
-            shift_report_id = CreateShiftReportUseCase(repository=_repository()).execute(
-                command, _actor(current_user), _idempotency_key(current_user)
-            )
+            shift_report_id = CreateShiftReportUseCase(
+                repository=_repository()
+            ).execute(command, _actor(current_user), _idempotency_key(current_user))
             return {
                 "msg": "New shift report added successfully",
                 "shift_report_id": str(shift_report_id),
@@ -521,16 +543,14 @@ class ShiftReportBulkAdd(Resource):
             raw_payload = to_plain_dict(
                 request.get_json(silent=True), "Request body is required"
             )
-            data = cast(
-                dict[str, Any], ShiftReportBulkCreateSchema().load(raw_payload)
-            )
+            data = cast(dict[str, Any], ShiftReportBulkCreateSchema().load(raw_payload))
             commands = [
                 _create_command({**data, "user": user_id})
                 for user_id in data["user_ids"]
             ]
-            shift_report_ids = CreateShiftReportsUseCase(repository=_repository()).execute(
-                commands, _actor(current_user), _idempotency_key(current_user)
-            )
+            shift_report_ids = CreateShiftReportsUseCase(
+                repository=_repository()
+            ).execute(commands, _actor(current_user), _idempotency_key(current_user))
             return {
                 "msg": "New shift reports added successfully",
                 "shift_report_ids": [str(item) for item in shift_report_ids],
@@ -538,6 +558,70 @@ class ShiftReportBulkAdd(Resource):
         except Exception as error:
             logger.error(
                 f"Error adding shift reports: {error}", extra={"login": current_user}
+            )
+            return _map_error(error)
+
+
+@shift_report_ns.route("/import")
+class ShiftReportImport(Resource):
+    @api_key_or_jwt_required
+    @shift_report_ns.expect(shift_report_import_model, validate=False)
+    @shift_report_ns.doc(
+        params=IDEMPOTENCY_KEY_DOC,
+        description="OK-178: fill an existing shift with completed works and "
+        "their actual material consumption in one transaction. Only the submitted "
+        "materials are saved; norms are not applied. Same editing rules as "
+        "PATCH /shift_reports/{id}/edit. See docs/shift-report-import.md.",
+    )
+    @shift_report_ns.response(
+        409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
+    )
+    @shift_report_ns.response(200, "Success", shift_report_import_msg_model)
+    def post(self):
+        current_user = _get_current_user()
+        try:
+            raw_payload = to_plain_dict(
+                request.get_json(silent=True), "Request body is required"
+            )
+            data = cast(dict[str, Any], ShiftReportImportSchema().load(raw_payload))
+            command = ImportShiftReportCommand(
+                shift_report=data["shift_report"],
+                items=tuple(
+                    ImportShiftWorkCommand(
+                        project_work=item["project_work"],
+                        quantity=Decimal(str(item["quantity"])),
+                        materials=tuple(
+                            ImportShiftMaterialCommand(
+                                project_material=material["project_material"],
+                                quantity=Decimal(str(material["quantity"])),
+                            )
+                            for material in item["materials"]
+                        ),
+                    )
+                    for item in data["items"]
+                ),
+            )
+            result = ImportShiftReportWorksUseCase(repository=_repository()).execute(
+                command, _actor(current_user), _idempotency_key(current_user)
+            )
+            return {
+                "msg": "Shift report works imported successfully",
+                "shift_report_id": str(command.shift_report),
+                "items": [
+                    {
+                        "shift_report_detail_id": str(item.shift_report_detail_id),
+                        "shift_report_material_ids": [
+                            str(material_id)
+                            for material_id in item.shift_report_material_ids
+                        ],
+                    }
+                    for item in result
+                ],
+            }, 200
+        except Exception as error:
+            logger.error(
+                f"Error importing shift report works: {error}",
+                extra={"login": current_user},
             )
             return _map_error(error)
 

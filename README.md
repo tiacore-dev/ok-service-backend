@@ -11,6 +11,7 @@
 - [docs/access-control-rules.md](./docs/access-control-rules.md) - правила прав доступа, ownership и тестового gate перед следующими срезами миграции.
 - [docs/shift-report-bulk-create.md](./docs/shift-report-bulk-create.md) - транзакционное создание смен (одиночное и массовое), места работ `places` и `Idempotency-Key`.
 - [docs/shift-report-browser-audit.md](./docs/shift-report-browser-audit.md) - идентификаторы браузера начала, завершения и редактирования смены.
+- [docs/shift-report-import.md](./docs/shift-report-import.md) - `POST /shift_reports/import`: заполнение существующей смены работами и фактическим расходом в одной транзакции, ручной расход при правке, `Idempotency-Key` (OK-178/OK-180).
 - [docs/shift-report-details-rules.md](./docs/shift-report-details-rules.md) - правила расчёта статистики и статуса `project_work` в ответах `shift_report_details`.
 - [docs/shift-report-materials-rules.md](./docs/shift-report-materials-rules.md) - связь расхода с материалами спецификации, миграция и синхронизация.
 - [docs/project-material-work-link.md](./docs/project-material-work-link.md) - связь материала спецификации с работой: PATCH-семантика `project_work`, запрет удаления связанной работы (`409`), конкурентность.

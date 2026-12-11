@@ -10,6 +10,8 @@ from app.domain.shift_reports import ShiftReport, ShiftReportDetail
 from .dto import (
     CreateShiftReportCommand,
     CreateShiftReportDetailPayload,
+    ImportedShiftWork,
+    ImportShiftReportCommand,
     ShiftReportIdempotency,
     UpdateShiftReportCommand,
     UpdateShiftReportDetailCommand,
@@ -116,3 +118,22 @@ class ShiftReportRepository(ShiftReportBulkRepository, Protocol):
 
     def list_shift_report_details(self, **filters) -> list[ShiftReportDetail]: ...
 
+    def import_shift_report_works(
+        self,
+        command: ImportShiftReportCommand,
+        idempotency: ShiftReportIdempotency | None,
+        *,
+        allow_signed: bool,
+    ) -> list[ImportedShiftWork]:
+        """Add every work with its consumption in one transaction (OK-178).
+
+        With `idempotency`, a key already stored for the same request returns the
+        stored ids and writes nothing; for another request it raises a conflict.
+        """
+        ...
+
+    def find_imported_shift_report_works(
+        self, idempotency: ShiftReportIdempotency, command: ImportShiftReportCommand
+    ) -> list[ImportedShiftWork] | None:
+        """Result of a completed keyed import, `None` if the key is unused."""
+        ...

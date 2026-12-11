@@ -31,6 +31,11 @@ project_material_model = Model(
             description="Catalog material name (also for soft-deleted materials); "
             "project_material_name is the specification's own name",
         ),
+        "measurement_unit": fields.String(
+            required=False,
+            allow_null=True,
+            description="Unit name of the catalog material, or null",
+        ),
         "quantity": fields.Float(required=True, description="Quantity of material"),
         "price": fields.Float(
             required=False, description="Price per unit of material"
