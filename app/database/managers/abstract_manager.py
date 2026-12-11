@@ -181,12 +181,17 @@ class BaseDBManager(ABC):
             logger.error("Error counting records: %s", e, extra={"login": "database"})
             raise
 
-    def update(self, record_id, **kwargs):
-        """Обновление записи по ID, игнорируя None в аргументах."""
+    def update(self, record_id, nullable_fields=(), **kwargs):
+        """Обновление записи по ID, игнорируя None в аргументах.
+
+        Поля из nullable_fields записываются и со значением None (очистка).
+        """
         try:
             # Убираем None из kwargs
             filtered_kwargs = {
-                key: value for key, value in kwargs.items() if value is not None
+                key: value
+                for key, value in kwargs.items()
+                if value is not None or key in nullable_fields
             }
 
             if not filtered_kwargs:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.domain.projects import Project, ProjectForbiddenError, ProjectNotFoundError
 
@@ -26,9 +26,10 @@ class UpdateProjectUseCase:
             project_leader=command.project_leader,
             night_shift_available=command.night_shift_available,
             extreme_conditions_available=command.extreme_conditions_available,
-            payroll_plan=command.payroll_plan,
             deleted=command.deleted,
         )
+        if command.payroll_plan_provided:
+            updated = replace(updated, payroll_plan=command.payroll_plan)
         result = self.repository.update_project(updated)
         if result is None:
             raise ProjectNotFoundError("Project not found")

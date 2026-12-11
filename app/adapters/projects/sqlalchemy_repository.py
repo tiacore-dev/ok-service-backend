@@ -56,6 +56,8 @@ class SQLAlchemyProjectRepository(ProjectRepository):
             payroll_plan=project.payroll_plan,
             deleted=project.deleted,
             status=project.status,
+            # the entity holds the full state, so None here means a cleared plan
+            nullable_fields=("payroll_plan",),
         )
         record = normalize_result(updated)
         if record is None:

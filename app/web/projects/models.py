@@ -10,6 +10,11 @@ from app.web.objects.models import payroll_summary_fields
 
 project_create_model = generate_swagger_model(ProjectCreateSchema(), "ProjectCreate")
 project_edit_model = generate_swagger_model(ProjectEditSchema(), "ProjectEdit")
+project_edit_model["payroll_plan"] = fields.Float(
+    required=False,
+    description="Planned payroll: a number (0 allowed) sets it, null clears it, "
+    "omitted keeps the current value",
+)
 project_status_model = Model(
     "ProjectStatusUpdate",
     {
@@ -44,7 +49,7 @@ project_model = Model(
         "project_leader": fields.String(required=False, description="User data of the project leader"),
         "night_shift_available": fields.Boolean(required=False, description="If night shifts are available"),
         "extreme_conditions_available": fields.Boolean(required=False, description="If extreme conditions are available"),
-        "payroll_plan": fields.Float(required=False, allow_null=True),
+        "payroll_plan": fields.Float(required=False, allow_null=True, description="Planned payroll; null when not set"),
         "created_at": fields.Integer(required=False, description="Unix epoch milliseconds: project creation time"),
         "created_by": fields.String(required=False, description="Creator of project"),
         "deleted": fields.Boolean(required=False, description="Deletion status"),
