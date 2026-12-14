@@ -28,6 +28,7 @@ from app.error_handlers import setup_error_handlers
 from app.routes import register_namespaces, register_routes
 from app.web.auth.jwt_callbacks import configure_jwt_callbacks
 from app.utils.db_setting_tables import (
+    set_admin,
     set_api_key_permissions,
     set_object_status,
     set_roles,
@@ -145,6 +146,8 @@ def create_app(config_name="development", *, start_background_tasks=True):
     # Инициализация ролей и админа
 
     set_roles()
+
+    set_admin()
 
     set_api_key_permissions()
 
