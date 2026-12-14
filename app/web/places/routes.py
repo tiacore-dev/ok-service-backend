@@ -214,6 +214,7 @@ class PlaceEdit(Resource):
 class PlaceSoftDelete(Resource):
     @api_key_or_jwt_required
     @admin_required
+    @place_ns.response(409, "Place has dependent records")
     @place_ns.marshal_with(place_msg_model)
     def patch(self, place_id):
         try:
@@ -232,6 +233,7 @@ class PlaceSoftDelete(Resource):
 class PlaceHardDelete(Resource):
     @api_key_or_jwt_required
     @admin_required
+    @place_ns.response(409, "Place has dependent records")
     @place_ns.marshal_with(place_msg_model)
     def delete(self, place_id):
         try:

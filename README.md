@@ -27,6 +27,7 @@
 - [docs/report-comments.md](./docs/report-comments.md) - ленты комментариев смен и приёмок, разрешения и вложения.
 - [docs/project-status-rules.md](./docs/project-status-rules.md) - статусы спецификаций, переходы и ограничения смен/объектов.
 - [docs/object-status-rules.md](./docs/object-status-rules.md) - значения статусов объектов и правило завершения объекта.
+- [docs/place-deletion.md](./docs/place-deletion.md) - мягкое и жёсткое удаление мест работ, `409` при связанных данных, без каскада (OK-132).
 - [docs/object-list-filters.md](./docs/object-list-filters.md) - фильтры `GET /objects/all`, включая множественный фильтр по прорабам `project_leader_ids`.
 - [docs/project-specification-ai-parsing.md](./docs/project-specification-ai-parsing.md) - Kimi-парсинг документов спецификации, контракт JSON и план импорта.
 - [docs/notification-api.md](./docs/notification-api.md) - HTTP API уведомлений, устройств и разрешений.
