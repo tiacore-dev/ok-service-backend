@@ -49,6 +49,11 @@ def test_add_project_work(
     assert quantities[seed_work_material_relation_pcs["material"]] == int(
         200.0 * float(seed_work_material_relation_pcs["quantity"])
     )
+    # OK-187: auto-created rows take the catalog material name
+    assert {r.project_material_name for r in records} == {
+        "Test Material",
+        "Test Material Pcs",
+    }
 
 
 def test_view_project_work(client, jwt_token_leader, seed_project_work_own, seed_work):
@@ -192,6 +197,53 @@ def test_edit_project_work(
     assert quantities[seed_work_material_relation_pcs["material"]] == int(
         300.0 * float(seed_work_material_relation_pcs["quantity"])
     )
+    assert {r.project_material_name for r in records} == {
+        "Test Material",
+        "Test Material Pcs",
+    }
+
+
+def test_edit_project_work_keeps_existing_material_name(
+    client,
+    jwt_token_leader,
+    seed_project_work_own,
+    db_session,
+    seed_user,
+    seed_work_material_relation,
+):
+    """OK-187: sync must not overwrite a name already set on the row."""
+    import uuid
+
+    from app.database.models import ProjectMaterials
+
+    db_session.add(
+        ProjectMaterials(
+            project_material_id=uuid.uuid4(),
+            project_material_name="Custom name",
+            project=uuid.UUID(seed_project_work_own["project"]),
+            material=uuid.UUID(seed_work_material_relation["material"]),
+            quantity=1,
+            project_work=uuid.UUID(seed_project_work_own["project_work_id"]),
+            created_by=uuid.UUID(seed_user["user_id"]),
+        )
+    )
+    db_session.commit()
+
+    response = client.patch(
+        f"/project_works/{seed_project_work_own['project_work_id']}/edit",
+        json={"quantity": 300.0},
+        headers={"Authorization": f"Bearer {jwt_token_leader}"},
+    )
+
+    assert response.status_code == 200
+    records = (
+        db_session.query(ProjectMaterials)
+        .filter_by(project_work=seed_project_work_own["project_work_id"])
+        .all()
+    )
+    assert len(records) == 1
+    db_session.refresh(records[0])
+    assert records[0].project_material_name == "Custom name"
 
 
 def test_get_all_project_works(client, jwt_token_leader, seed_project_work_own, seed_work):

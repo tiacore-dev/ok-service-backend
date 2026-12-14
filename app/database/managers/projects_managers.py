@@ -1412,6 +1412,7 @@ class ProjectWorksManager(BaseDBManager):
                 session.add(
                     ProjectMaterials(
                         project_material_id=uuid.uuid4(),
+                        project_material_name=material.name if material else None,
                         project=project_work.project,
                         material=relation.material,
                         quantity=quantity,
