@@ -258,7 +258,9 @@ def test_project_material_has_catalog_name_beyond_first_1000(
     row_id = str(rows[0].project_material_id)
     headers = {"Authorization": f"Bearer {jwt_token}"}
 
-    catalog_page = client.get("/materials/all", headers=headers).json
+    catalog_page = client.get(
+        "/materials/all", query_string={"limit": 1000}, headers=headers
+    ).json
     assert target_id not in {m["material_id"] for m in catalog_page["materials"]}
 
     response = client.get(
@@ -344,3 +346,109 @@ def test_invalid_category_value_returns_400(client, jwt_token, kind, value):
     response = _get(client, jwt_token, kind, **{CATALOGS[kind]["category_param"]: value})
 
     assert response.status_code == 400
+
+
+# OK-189: without `limit` the whole catalog comes back; no implicit 1000 cap.
+BIG = 1500
+
+
+def _in_category(i):
+    return i % 7 != 0
+
+
+@pytest.fixture(params=list(CATALOGS))
+def big_catalog(request, db_session, seed_user):
+    """BIG rows: most in one category, every 10th soft-deleted."""
+    from sqlalchemy import insert
+
+    from app.database.models import MaterialCategories, Materials, WorkCategories, Works
+
+    kind = request.param
+    creator = UUID(seed_user["user_id"])
+    if kind == "materials":
+        category = MaterialCategories(
+            material_category_id=uuid4(), name="Big", created_by=creator
+        )
+        category_id = category.material_category_id
+        model, id_field, category_field = Materials, "material_id", "category_id"
+    else:
+        category = WorkCategories(work_category_id=uuid4(), name="Big", created_by=creator)
+        category_id = category.work_category_id
+        model, id_field, category_field = Works, "work_id", "category"
+    db_session.add(category)
+    db_session.flush()
+    db_session.execute(
+        insert(model),
+        [
+            {
+                id_field: uuid4(),
+                category_field: category_id if _in_category(i) else None,
+                "name": f"Item {i:04}",
+                "created_by": creator,
+                "created_at": 1000 + i,
+                "deleted": i % 10 == 0,
+            }
+            for i in range(BIG)
+        ],
+    )
+    db_session.commit()
+    return kind, str(category_id)
+
+
+def test_omitted_limit_returns_every_record(client, jwt_token, big_catalog):
+    kind, _ = big_catalog
+
+    response = _get(client, jwt_token, kind)
+
+    assert response.status_code == 200
+    ids = _ids(response, kind)
+    assert response.json["total"] == len(ids) == len(set(ids)) == BIG
+
+
+def test_omitted_limit_with_filters_returns_every_match(client, jwt_token, big_catalog):
+    kind, category_id = big_catalog
+    filters = {CATALOGS[kind]["category_param"]: category_id, "deleted": "false"}
+    matching = [i for i in range(BIG) if _in_category(i) and i % 10 != 0]
+
+    response = _get(client, jwt_token, kind, **filters)
+    searched = _get(client, jwt_token, kind, name="item 1", **filters)
+
+    assert response.json["total"] == len(_ids(response, kind)) == len(matching) > 1000
+    expected_search = [i for i in matching if f"{i:04}".startswith("1")]
+    assert searched.json["total"] == len(_ids(searched, kind)) == len(expected_search)
+
+
+def test_offset_without_limit_returns_the_rest(client, jwt_token, big_catalog):
+    kind, _ = big_catalog
+    order = {"sort_by": "name", "sort_order": "asc"}
+
+    full = _ids(_get(client, jwt_token, kind, **order), kind)
+    tail = _get(client, jwt_token, kind, offset=200, **order)
+
+    assert tail.json["total"] == BIG
+    assert _ids(tail, kind) == full[200:]
+    assert len(full[200:]) == BIG - 200 > 1000
+
+
+def test_explicit_limit_still_pages_large_catalog(client, jwt_token, big_catalog):
+    kind, category_id = big_catalog
+    order = {"sort_by": "created_at", "sort_order": "asc"}
+
+    full = _ids(_get(client, jwt_token, kind, **order), kind)
+    first = _get(client, jwt_token, kind, limit=1000, **order)
+    second = _get(client, jwt_token, kind, limit=1000, offset=1000, **order)
+    small = _get(
+        client,
+        jwt_token,
+        kind,
+        limit=7,
+        offset=3,
+        **{CATALOGS[kind]["category_param"]: category_id},
+        **order,
+    )
+
+    assert first.json["total"] == second.json["total"] == BIG
+    assert len(_ids(first, kind)) == 1000 and len(_ids(second, kind)) == BIG - 1000
+    assert _ids(first, kind) + _ids(second, kind) == full
+    assert small.json["total"] == len([i for i in range(BIG) if _in_category(i)])
+    assert len(_ids(small, kind)) == 7

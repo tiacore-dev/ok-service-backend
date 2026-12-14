@@ -24,7 +24,7 @@ class UpdateWorkCommand:
 @dataclass(frozen=True, slots=True)
 class WorkListQuery:
     offset: int = 0
-    limit: int | None = 1000
+    limit: int | None = None
     sort_by: str = "created_at"
     sort_order: str = "asc"
     name: str | None = None

@@ -32,7 +32,7 @@ class WorkFilterSchema(Schema):
 
     offset = fields.Int(required=False, load_default=0, validate=validate.Range(
         min=0, error="Offset must be non-negative."))
-    limit = fields.Int(required=False, load_default=1000, validate=validate.Range(
+    limit = fields.Int(required=False, validate=validate.Range(
         min=1, error="Limit must be at least 1."))
     name = fields.String(required=False)
     measurement_unit = fields.UUID(required=False)

@@ -190,7 +190,9 @@ def test_project_works_add_work_info(client, jwt_token, world):
 def test_project_materials_add_material_and_project_work_info(
     client, jwt_token, world
 ):
-    catalog_page = client.get("/materials/all", headers=_h(jwt_token)).json
+    catalog_page = client.get(
+        "/materials/all", query_string={"limit": 1000}, headers=_h(jwt_token)
+    ).json
     assert catalog_page["total"] > 1000
     assert world["mat_a"] not in {item["material_id"] for item in catalog_page["materials"]}
 

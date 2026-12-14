@@ -72,7 +72,7 @@ material_filter_parser.add_argument(
     "offset", type=int, default=0, help="Offset for pagination"
 )
 material_filter_parser.add_argument(
-    "limit", type=int, default=1000, help="Limit for pagination"
+    "limit", type=int, help="Page size; omit to return all matching materials"
 )
 material_filter_parser.add_argument(
     "name", type=str, help="Case-insensitive substring search by name"

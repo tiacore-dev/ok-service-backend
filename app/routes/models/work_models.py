@@ -53,7 +53,7 @@ work_filter_parser.add_argument(
     'offset', type=int, default=0, help="Offset for pagination"
 )
 work_filter_parser.add_argument(
-    'limit', type=int, default=1000, help="Limit for pagination"
+    'limit', type=int, help="Page size; omit to return all matching works"
 )
 work_filter_parser.add_argument('name', type=str, help="Case-insensitive substring search by name")
 work_filter_parser.add_argument('category', type=str, help="Filter by directly assigned work category ID; 'null' for uncategorized works")
