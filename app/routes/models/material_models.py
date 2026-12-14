@@ -89,7 +89,7 @@ material_filter_parser.add_argument(
     help="Filter by deletion status",
 )
 material_filter_parser.add_argument(
-    "sort_by", type=str, required=False, help="Field for sorting"
+    "sort_by", type=str, required=False, help="Field for sorting; measurement_unit sorts by unit name"
 )
 material_filter_parser.add_argument(
     "sort_order", type=str, required=False, choices=["asc", "desc"], help="Sort order"

@@ -1,7 +1,7 @@
 import logging
 from decimal import Decimal
 
-from sqlalchemy import bindparam, inspect, text
+from sqlalchemy import bindparam, inspect, select, text
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -110,6 +110,16 @@ class MaterialsManager(BaseDBManager):
     @property
     def model(self):
         return Materials
+
+    def _sort_column(self, sort_by):
+        if sort_by != "measurement_unit":
+            return super()._sort_column(sort_by)
+        # Sort by unit name, not FK id; no unit gives NULL (PostgreSQL: last asc, first desc).
+        return (
+            select(MeasurementUnits.name)
+            .where(MeasurementUnits.measurement_unit_id == Materials.measurement_unit)
+            .scalar_subquery()
+        )
 
     def add(self, **kwargs):
         with self.session_scope() as session:

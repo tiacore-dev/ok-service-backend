@@ -507,6 +507,10 @@ class BaseDBManager(ABC):
         with self.session_scope() as session:
             return self._filtered_query(session, conditions, filters).count()
 
+    def _sort_column(self, sort_by: str | None) -> Any:
+        """SQL expression for ``sort_by``; override to sort by a related value."""
+        return getattr(self.model, sort_by) if sort_by and hasattr(self.model, sort_by) else None
+
     def get_all_filtered(
         self,
         offset: int = 0,
@@ -525,9 +529,10 @@ class BaseDBManager(ABC):
             query = self._filtered_query(session, conditions, filters)
 
             # Применяем сортировку
-            if sort_by and hasattr(self.model, sort_by):
+            sort_column = self._sort_column(sort_by)
+            if sort_column is not None:
                 order = desc if sort_order == "desc" else asc
-                query = query.order_by(order(getattr(self.model, sort_by)))
+                query = query.order_by(order(sort_column))
                 logger.debug(
                     f"Применяем сортировку: {sort_by} {sort_order}",
                     extra={"login": "database"},

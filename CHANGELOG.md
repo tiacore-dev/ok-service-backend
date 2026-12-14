@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- OK-191: `GET /materials/all?sort_by=measurement_unit` сортирует по имени
+  единицы измерения (раньше — по её UUID). Сортировка в SQL до
+  `offset`/`limit`, при равных именах — по `material_id`; без единицы —
+  последним при `asc`, первым при `desc`. Фильтры, поиск, `total` и прочие
+  `sort_by` не изменились. Контракт ответа тот же.
+  Подробно: [docs/catalog-pagination.md](docs/catalog-pagination.md).
+
 - OK-189: `GET /works/all` и `GET /materials/all` без `limit` отдают **все**
   подходящие записи: неявный лимит 1000 убран. С `limit` — прежняя
   пагинация `offset`/`limit`. `offset` по умолчанию `0`; `offset` без
