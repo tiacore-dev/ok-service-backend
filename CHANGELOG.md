@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- OK-190: `GET /works/all?sort_by=category` сортирует по имени категории
+  (раньше — по её UUID); новые ключи `sort_by=price0`…`price4` сортируют по
+  цене разряда (неудалённые `work_prices`, наименьшая при нескольких).
+  Сортировка в SQL до `offset`/`limit`, при равных — по `work_id`; без
+  категории/цены — последней при `asc`, первой при `desc`. Фильтры, поиск,
+  `total` и прочие `sort_by` не изменились, контракт ответа тот же.
+  **Изменение поведения:** `sort_by`, начинающийся с `price`, но не
+  `price0`…`price4`, теперь даёт `400` (раньше игнорировался).
+  Подробно: [docs/catalog-pagination.md](docs/catalog-pagination.md).
+
 - OK-191: `GET /materials/all?sort_by=measurement_unit` сортирует по имени
   единицы измерения (раньше — по её UUID). Сортировка в SQL до
   `offset`/`limit`, при равных именах — по `material_id`; без единицы —

@@ -64,7 +64,8 @@ work_filter_parser.add_argument(
     'shift_report', type=str, required=False, help=SHIFT_REPORT_PARAM_HELP
 )
 work_filter_parser.add_argument(
-    'sort_by', type=str, required=False, help='Field for sorting'
+    'sort_by', type=str, required=False,
+    help="Field for sorting; category sorts by category name, price0..price4 by the price of that grade"
 )
 work_filter_parser.add_argument(
     'sort_order', type=str, required=False, choices=['asc', 'desc'], help='Order of sorting'

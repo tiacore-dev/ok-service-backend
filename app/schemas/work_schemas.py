@@ -39,6 +39,8 @@ class WorkFilterSchema(Schema):
     deleted = fields.Boolean(required=False)
     category = fields.UUID(required=False)
     shift_report = fields.UUID(required=False)
-    sort_by = fields.String(required=False)
+    # Keys not starting with "price" pass; price keys must name a grade 0-4 (work_prices.category).
+    sort_by = fields.String(required=False, validate=validate.Regexp(
+        r"(?!price)|price[0-4]\Z", error="Price sort key must be price0..price4."))
     sort_order = fields.String(required=False, validate=validate.OneOf(
         ["asc", "desc"], error="Sort order must be 'asc' or 'desc'."))

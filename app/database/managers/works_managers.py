@@ -1,6 +1,8 @@
 import logging
+import re
+
 from sqlalchemy.orm import joinedload
-from sqlalchemy import select
+from sqlalchemy import func, select
 from app.database.models import (
     MeasurementUnits,
     ShiftStandards,
@@ -26,6 +28,29 @@ class WorksManager(BaseDBManager):
             joinedload(self.model.work_category),
             joinedload(self.model.work_price),
         )
+
+    def _sort_column(self, sort_by):
+        # Scalar subqueries, not joins: one row per work, COUNT unchanged.
+        # NULL (no category / no price) is last in ASC, first in DESC (PostgreSQL).
+        if sort_by == "category":
+            return (
+                select(WorkCategories.name)
+                .where(WorkCategories.work_category_id == Works.category)
+                .scalar_subquery()
+            )
+        grade = re.fullmatch(r"price([0-4])", sort_by or "")
+        if grade:
+            # MIN: (work, category) is not unique in work_prices.
+            return (
+                select(func.min(WorkPrices.price))
+                .where(
+                    WorkPrices.work == Works.work_id,
+                    WorkPrices.category == int(grade[1]),
+                    WorkPrices.deleted.is_(False),
+                )
+                .scalar_subquery()
+            )
+        return super()._sort_column(sort_by)
 
 
 class WorkPricesManager(BaseDBManager):
