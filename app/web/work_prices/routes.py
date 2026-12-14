@@ -17,7 +17,11 @@ from app.adapters.work_prices import (
     work_price_dict_to_response,
 )
 from app.decorators import admin_required, api_key_or_jwt_required
-from app.domain.work_prices import WorkPriceNotFoundError, WorkPriceValidationError
+from app.domain.work_prices import (
+    WorkPriceConflictError,
+    WorkPriceNotFoundError,
+    WorkPriceValidationError,
+)
 from app.routes.models.work_price_models import (
     work_price_all_response,
     work_price_create_model,
@@ -124,6 +128,8 @@ def _parse_work_price_id(work_price_id: str) -> UUID:
 def _map_error(error: Exception):
     if isinstance(error, WorkPriceNotFoundError):
         return {"msg": str(error)}, 404
+    if isinstance(error, WorkPriceConflictError):
+        return {"msg": str(error)}, 409
     if isinstance(error, WorkPriceValidationError):
         return {"msg": str(error)}, 400
     if isinstance(error, IntegrityError):
@@ -140,6 +146,7 @@ class WorkPriceAdd(Resource):
     @api_key_or_jwt_required
     @admin_required
     @work_price_ns.expect(work_price_create_model, validate=False)
+    @work_price_ns.response(409, "Active price already exists for the work and category")
     @work_price_ns.marshal_with(work_price_msg_model)
     def post(self):
         current_user = _get_current_user()
@@ -265,6 +272,7 @@ class WorkPriceEdit(Resource):
     @api_key_or_jwt_required
     @admin_required
     @work_price_ns.expect(work_price_edit_model, validate=False)
+    @work_price_ns.response(409, "Active price already exists for the work and category")
     @work_price_ns.marshal_with(work_price_msg_model)
     def patch(self, work_price_id):
         current_user = _get_current_user()

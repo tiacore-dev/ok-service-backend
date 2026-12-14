@@ -40,3 +40,20 @@ class ShiftReportWorkUnavailableError(ShiftReportConflictError):
     def __init__(self, work_ids: Iterable[UUID]) -> None:
         self.work_ids: tuple[UUID, ...] = tuple(sorted(set(work_ids), key=str))
         super().__init__(WORK_UNAVAILABLE_FOR_CATEGORY_MESSAGE)
+
+
+class ShiftReportWorkPriceConflictError(ShiftReportConflictError):
+    """Several active prices with different amounts for the performer grade.
+
+    Payroll must not pick one of them; the whole write is rolled back.
+    """
+
+    code = "WORK_PRICE_CONFLICT"
+
+    def __init__(self, work_id: UUID, category: int) -> None:
+        self.work_id = work_id
+        self.category = category
+        super().__init__(
+            f"Конфликт цен работы {work_id} для разряда {category}: "
+            "несколько активных цен с разными суммами"
+        )

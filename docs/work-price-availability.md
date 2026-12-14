@@ -36,6 +36,9 @@ ALTER TABLE work_prices VALIDATE CONSTRAINT check_work_prices_price_values;
 `(work, category)` — по этим колонкам ищется цена при расчёте начислений и
 при проверке доступности.
 
+Дубли цен одного разряда и выбор действующей цены — см.
+[work-price-consistency.md](./work-price-consistency.md).
+
 ## Запрет добавления недоступной работы в смену
 
 Работа недоступна для смены, если у неё есть неудалённая (`deleted = false`)

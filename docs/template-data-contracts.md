@@ -61,7 +61,9 @@
 | `ProjectWorkPrintSchema` | `project_work_id`, nullable `project_work_name`, nullable `price` |
 | `ProjectMaterialPrintSchema` | `project_material_id`, nullable `project_material_name`, `material`, nullable `price` |
 
-`work_prices` относится к расценкам каталога по разрядам. Для `by_estimate`
+`work_prices` относится к расценкам каталога по разрядам: только неудалённые
+строки; активные дубли одного разряда передаются все, без выбора одной
+([work-price-consistency.md](./work-price-consistency.md)). Для `by_estimate`
 используется именно `project_work.price`, а не цена из `work_prices`.
 Имена позиции спецификации и каталога сохраняются раздельно; подмена одного
 другим или скрытый fallback не выполняются в схеме.

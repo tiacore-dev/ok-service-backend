@@ -1,5 +1,6 @@
 import logging
 import re
+from decimal import Decimal
 
 from sqlalchemy.orm import joinedload
 from sqlalchemy import func, select
@@ -12,6 +13,7 @@ from app.database.models import (
 )
 # Предполагается, что BaseDBManager в другом файле
 from app.database.managers.abstract_manager import BaseDBManager
+from app.domain.work_prices import WorkPriceConflictError
 
 logger = logging.getLogger('ok_service')
 
@@ -40,7 +42,8 @@ class WorksManager(BaseDBManager):
             )
         grade = re.fullmatch(r"price([0-4])", sort_by or "")
         if grade:
-            # MIN: (work, category) is not unique in work_prices.
+            # shortcut: MIN orders duplicates for display only, never a payroll price
+            # (docs/work-price-consistency.md); revisit after the unique index.
             return (
                 select(func.min(WorkPrices.price))
                 .where(
@@ -53,11 +56,94 @@ class WorksManager(BaseDBManager):
         return super()._sort_column(sort_by)
 
 
+DUPLICATE_WORK_PRICE_MESSAGE = "Active work price already exists for this work and category"
+
+
+def lock_works(session, work_ids):
+    """Serialize price writes per parent work, always in UUID order (no deadlocks).
+
+    FOR NO KEY UPDATE: blocks other price writers of the work, not FK inserts
+    of shift details (KEY SHARE).
+    """
+    for work_id in sorted({work_id for work_id in work_ids if work_id is not None}):
+        session.query(Works.work_id).filter(Works.work_id == work_id).with_for_update(
+            key_share=True
+        ).scalar()
+
+
 class WorkPricesManager(BaseDBManager):
 
     @property
     def model(self):
         return WorkPrices
+
+    @staticmethod
+    def _active_prices(session, work, category, exclude_id=None):
+        query = session.query(WorkPrices.price).filter(
+            WorkPrices.work == work,
+            WorkPrices.category == category,
+            WorkPrices.deleted.is_(False),
+        )
+        if exclude_id is not None:
+            query = query.filter(WorkPrices.work_price_id != exclude_id)
+        return {Decimal(price) for (price,) in query}
+
+    def add_unique(self, **payload):
+        """Insert a price; 409 if the (work, category) already has an active one."""
+        with self.session_scope() as session:
+            lock_works(session, [payload["work"]])
+            if not payload.get("deleted") and self._active_prices(
+                session, payload["work"], payload["category"]
+            ):
+                raise WorkPriceConflictError(DUPLICATE_WORK_PRICE_MESSAGE)
+            record = WorkPrices(**payload)
+            session.add(record)
+            session.flush()
+            return record.to_dict()
+
+    def update_unique(self, record_id, *, work, category, price, deleted):
+        """Update a price unless it adds an active row or a new amount to a pair.
+
+        Existing duplicates stay editable: changing their amount to one already
+        in the pair, deactivating or moving them to a free pair is allowed.
+        """
+        with self.session_scope() as session:
+            seen_work = (
+                session.query(WorkPrices.work)
+                .filter(WorkPrices.work_price_id == record_id)
+                .scalar()
+            )
+            lock_works(session, [seen_work, work])
+            record = (
+                session.query(WorkPrices)
+                .filter(WorkPrices.work_price_id == record_id)
+                .with_for_update()
+                .first()
+            )
+            if record is None:
+                return None
+            if record.work != seen_work:
+                raise WorkPriceConflictError("Work price was changed concurrently, retry")
+            if not deleted and work is not None:
+                others = self._active_prices(session, work, category, record_id)
+                joins = (record.work, record.category, record.deleted) != (
+                    work,
+                    category,
+                    False,
+                )
+                if others and joins:
+                    raise WorkPriceConflictError(DUPLICATE_WORK_PRICE_MESSAGE)
+                if len(others | {Decimal(price)}) > len(others | {record.price}):
+                    raise WorkPriceConflictError(
+                        "Price change would add a conflicting amount "
+                        "to duplicate active prices of this work and category"
+                    )
+            record.work = work
+            record.category = category
+            record.price = price
+            record.deleted = deleted
+            session.flush()
+            return record.to_dict()
 
 
 class WorkCategoriesManager(BaseDBManager):

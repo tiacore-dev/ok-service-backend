@@ -129,3 +129,69 @@ def test_invalid_price_sort_key_is_rejected(client, jwt_token, sort_by):
     )
 
     assert response.status_code == 400
+
+
+# Grade-3 values, listed in expected ASC order; work ids ascend in the same order.
+#   unavail      active -1
+#   unavail_dup  active 50 and -1 -> -1 (MIN; same as the availability check)
+#   zero         active 0
+#   dup          active 30 and 7 -> 7 (two active rows for one grade)
+#   mixed        active 40, deleted 2 -> 40 (deleted row ignored even if lower)
+#   missing      only a deleted -1 -> no value
+PRICE_EDGE_ROWS = {
+    "unavail": [(-1, False)],
+    "unavail_dup": [(50, False), (-1, False)],
+    "zero": [(0, False)],
+    "dup": [(30, False), (7, False)],
+    "mixed": [(40, False), (2, True)],
+    "missing": [(-1, True)],
+}
+
+
+@pytest.fixture
+def price_edges(db_session, seed_user):
+    from app.database.models import WorkPrices, Works
+
+    creator = UUID(seed_user["user_id"])
+    tag = uuid4().hex[:8]
+    work_ids = sorted(uuid4() for _ in PRICE_EDGE_ROWS)
+    ids = dict(zip(PRICE_EDGE_ROWS, work_ids))
+    db_session.add_all(Works(work_id=wid, name=f"{tag} Work", created_by=creator) for wid in work_ids)
+    db_session.flush()
+    db_session.add_all(
+        WorkPrices(work=ids[key], category=3, price=value, created_by=creator, deleted=deleted)
+        for key, rows in PRICE_EDGE_ROWS.items()
+        for value, deleted in rows
+    )
+    db_session.commit()
+    return tag, {key: str(wid) for key, wid in ids.items()}
+
+
+@pytest.mark.parametrize(
+    ("sort_order", "expected"),
+    [
+        ("asc", ["unavail", "unavail_dup", "zero", "dup", "mixed", "missing"]),
+        # -1 stays numeric (lowest); ties still by work_id ascending.
+        ("desc", ["missing", "mixed", "dup", "zero", "unavail", "unavail_dup"]),
+    ],
+)
+def test_price_sort_uses_min_active_price(client, jwt_token, price_edges, sort_order, expected):
+    tag, ids = price_edges
+
+    response = _get(client, jwt_token, name=tag, sort_by="price3", sort_order=sort_order)
+
+    assert _ids(response) == [ids[key] for key in expected]
+    assert response.json["total"] == 6
+
+
+@pytest.mark.parametrize("sort_order", ["asc", "desc"])
+@pytest.mark.parametrize("limit", [1, 4])
+def test_price_edge_pages_have_no_gaps_or_duplicates(client, jwt_token, price_edges, sort_order, limit):
+    tag, _ = price_edges
+    params = {"name": tag, "sort_by": "price3", "sort_order": sort_order}
+
+    full = _ids(_get(client, jwt_token, **params))
+    pages = [_get(client, jwt_token, limit=limit, offset=offset, **params) for offset in range(0, 6, limit)]
+
+    assert [wid for page in pages for wid in _ids(page)] == full
+    assert len(set(full)) == 6 and all(page.json["total"] == 6 for page in pages)

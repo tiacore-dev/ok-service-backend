@@ -56,6 +56,7 @@ def work_data(model: Any) -> dict[str, Any]:
             for row in sorted(
                 model.work_price, key=lambda row: (row.category, str(row.work_price_id))
             )
+            if not row.deleted  # duplicates are kept: the template must not pick one
         ],
     )
 

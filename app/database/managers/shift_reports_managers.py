@@ -38,10 +38,16 @@ from app.domain.shift_reports import (
     ShiftReportForbiddenError,
     ShiftReportNotFoundError,
     ShiftReportValidationError,
+    ShiftReportWorkPriceConflictError,
     ShiftReportWorkUnavailableError,
     calculate_distance_meters,
 )
-from app.domain.work_prices import UNAVAILABLE_WORK_PRICE, is_unavailable_work_price
+from app.domain.work_prices import (
+    UNAVAILABLE_WORK_PRICE,
+    PriceResolution,
+    ResolvedWorkPrice,
+    resolve_work_price,
+)
 
 logger = logging.getLogger("ok_service")
 
@@ -90,6 +96,21 @@ class ShiftManager(BaseDBManager):
         if leave_conflict:
             raise ShiftReportConflictError(message)
 
+    @staticmethod
+    def _resolve_price(session, work_id, category) -> ResolvedWorkPrice:
+        """Active prices only. Conflicting amounts abort the caller's transaction."""
+        resolved = resolve_work_price(
+            price
+            for (price,) in session.query(WorkPrices.price).filter(
+                WorkPrices.work == work_id,
+                WorkPrices.category == category,
+                WorkPrices.deleted.is_(False),
+            )
+        )
+        if resolved.status is PriceResolution.CONFLICT:
+            raise ShiftReportWorkPriceConflictError(work_id, category)
+        return resolved
+
     def count_summ(self, work_id, shift_report_id, quantity, session=None):
         """Начисление по строке работ с учётом надбавок смены (OK-161)."""
         try:
@@ -127,17 +148,13 @@ class ShiftManager(BaseDBManager):
             logger.warning(f"User {shift_report.user} не найден")
             return Decimal(0)
 
-        work_price = (
-            session.query(WorkPrices)
-            .filter(WorkPrices.work == work_id, WorkPrices.category == user.category)
-            .first()
-        )
+        resolved = self._resolve_price(session, work_id, user.category)
 
-        if not work_price:
+        if resolved.status is PriceResolution.MISSING:
             logger.warning(f"WorkPrices для work_id {work_id} не найден")
             return Decimal(0)
 
-        if is_unavailable_work_price(work_price.price):
+        if resolved.status is PriceResolution.UNAVAILABLE:
             # -1 marks the work as unavailable; it is never a payment amount.
             # New details with such a work are rejected before this point.
             logger.warning(
@@ -146,7 +163,7 @@ class ShiftManager(BaseDBManager):
             return Decimal(0)
 
         return detail_payroll(
-            work_price.price,
+            resolved.price,
             quantity,
             AllowancesManager.shift_percentages(shift_report),
         )
@@ -1108,13 +1125,9 @@ class ShiftReportsDetailsManager(ShiftManager):
         )
 
         # Получаем цену работы
-        work_price = (
-            session.query(WorkPrices)
-            .filter(WorkPrices.work == work_id, WorkPrices.category == user.category)
-            .first()
-        )
+        resolved = self._resolve_price(session, work_id, user.category)
 
-        if not work_price:
+        if resolved.status is PriceResolution.MISSING:
             logger.warning(
                 f"[WARNING] Цена работы для work_id {work_id} и категории {
                     user.category
@@ -1122,10 +1135,10 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             return Decimal(0)
 
-        price = work_price.price
+        price = resolved.price
         logger.debug(f"[DEBUG] Найдена цена работы: {price}")
 
-        if is_unavailable_work_price(price):
+        if resolved.status is PriceResolution.UNAVAILABLE:
             logger.warning(
                 f"[WARNING] Работа {work_id} недоступна для категории {
                     user.category
