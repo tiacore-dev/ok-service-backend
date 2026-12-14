@@ -282,3 +282,65 @@ def test_project_material_has_catalog_name_beyond_first_1000(
         f"/project_materials/{row_id}/view", headers=headers
     )
     assert view.json["project_material"]["material_name"] == "Catalog Cable"
+
+
+# OK-188: literal "null" selects rows without a category.
+def test_null_category_returns_only_uncategorized(client, jwt_token, catalog):
+    kind, seeded = catalog
+    null_filter = {CATALOGS[kind]["category_param"]: "null"}
+
+    response = _get(client, jwt_token, kind, **null_filter)
+
+    assert response.status_code == 200
+    # 15 "Other" + "Needle pipe"; all 13 category A rows are excluded.
+    assert response.json["total"] == 16
+    ids = set(_ids(response, kind))
+    assert len(ids) == 16
+    assert not ids & (seeded["category_ids"] | {seeded["deleted_id"]})
+    assert seeded["needle_id"] in ids
+
+
+def test_null_category_pages_have_correct_total(client, jwt_token, catalog):
+    kind, _ = catalog
+    null_filter = {CATALOGS[kind]["category_param"]: "null", "deleted": "false"}
+
+    first = _get(client, jwt_token, kind, limit=10, **null_filter)
+    second = _get(client, jwt_token, kind, limit=10, offset=10, **null_filter)
+    full = _get(client, jwt_token, kind, **null_filter)
+
+    assert first.json["total"] == second.json["total"] == 16
+    assert len(_ids(first, kind)) == 10 and len(_ids(second, kind)) == 6
+    assert _ids(first, kind) + _ids(second, kind) == _ids(full, kind)
+
+
+def test_null_category_combines_with_search_and_deleted(client, jwt_token, catalog):
+    kind, seeded = catalog
+    param = CATALOGS[kind]["category_param"]
+
+    search = _get(client, jwt_token, kind, name="pipe", **{param: "null"})
+    removed = _get(client, jwt_token, kind, deleted="true", **{param: "null"})
+
+    assert search.json["total"] == 1
+    assert _ids(search, kind) == [seeded["needle_id"]]
+    assert removed.status_code == 200 and removed.json["total"] == 0
+
+
+def test_category_states_omitted_uuid_null(client, jwt_token, catalog):
+    kind, seeded = catalog
+    param = CATALOGS[kind]["category_param"]
+
+    omitted = _get(client, jwt_token, kind)
+    by_uuid = _get(client, jwt_token, kind, **{param: seeded["category_id"]})
+    by_null = _get(client, jwt_token, kind, **{param: "null"})
+
+    assert omitted.json["total"] == 29
+    assert by_uuid.json["total"] == 13
+    assert by_null.json["total"] == 16
+
+
+@pytest.mark.parametrize("value", ["NULL", "None", "", "nul", "null "])
+@pytest.mark.parametrize("kind", list(CATALOGS))
+def test_invalid_category_value_returns_400(client, jwt_token, kind, value):
+    response = _get(client, jwt_token, kind, **{CATALOGS[kind]["category_param"]: value})
+
+    assert response.status_code == 400

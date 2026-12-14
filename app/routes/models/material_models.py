@@ -81,7 +81,7 @@ material_filter_parser.add_argument(
     "measurement_unit", type=str, help="Filter by measurement unit"
 )
 material_filter_parser.add_argument(
-    "category_id", type=str, help="Filter by directly assigned material category"
+    "category_id", type=str, help="Filter by directly assigned material category; 'null' for uncategorized materials"
 )
 material_filter_parser.add_argument(
     "deleted",

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- OK-188: `GET /works/all?category=null` и `GET /materials/all?category_id=null`
+  отдают только записи без категории. Поиск, `deleted`, сортировка,
+  пагинация и `total` работают как с UUID. Без параметра и с UUID — как
+  раньше; прочие не-UUID значения — прежний `400`.
+  Подробно: [docs/catalog-pagination.md](docs/catalog-pagination.md).
+
 - Bootstrap-администратор (`login="admin"`) снова создаётся при старте, если
   его нет, а у существующего пароль синхронизируется с `PASSWORD` из `.env`
   (хэш меняется только при расхождении; id, роль и связи сохраняются).

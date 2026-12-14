@@ -31,3 +31,4 @@ class WorkListQuery:
     measurement_unit: UUID | None = None
     deleted: bool | None = None
     category: UUID | None = None
+    category_is_null: bool = False

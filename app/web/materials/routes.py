@@ -302,6 +302,10 @@ class MaterialAll(Resource):
         schema = MaterialFilterSchema()
         try:
             raw_args = to_plain_dict(request.args, "Request query is required")
+            # Literal "null" selects uncategorized materials; the schema only validates UUIDs.
+            category_id_is_null = raw_args.get("category_id") == "null"
+            if category_id_is_null:
+                del raw_args["category_id"]
             args = cast(MaterialFilterPayload, schema.load(raw_args))
             query = MaterialListQuery(
                 offset=get_optional_int(args, "offset") or 0,
@@ -312,6 +316,7 @@ class MaterialAll(Resource):
                 measurement_unit=get_optional_uuid(args, "measurement_unit"),
                 deleted=get_optional_bool(args, "deleted"),
                 category_id=get_optional_uuid(args, "category_id"),
+                category_id_is_null=category_id_is_null,
             )
             total, materials = ListMaterialsUseCase(repository=_repository()).execute(
                 query

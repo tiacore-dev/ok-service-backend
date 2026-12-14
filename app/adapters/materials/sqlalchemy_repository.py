@@ -9,6 +9,7 @@ from app.database.managers.materials_manager import (
     MaterialCategoriesManager,
     MaterialsManager,
 )
+from app.database.models import Materials
 from app.domain.materials import Material
 from app.use_cases.materials.dto import MaterialListQuery
 from app.use_cases.materials.ports import MaterialRepository
@@ -79,6 +80,9 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
             "measurement_unit": query.measurement_unit,
             "deleted": query.deleted,
             "category_id": query.category_id,
+            "conditions": (Materials.category_id.is_(None),)
+            if query.category_id_is_null
+            else None,
         }
 
     def list_materials(self, query: MaterialListQuery) -> list[Material]:

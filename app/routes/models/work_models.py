@@ -56,7 +56,7 @@ work_filter_parser.add_argument(
     'limit', type=int, default=1000, help="Limit for pagination"
 )
 work_filter_parser.add_argument('name', type=str, help="Case-insensitive substring search by name")
-work_filter_parser.add_argument('category', type=str, help="Filter by directly assigned work category ID")
+work_filter_parser.add_argument('category', type=str, help="Filter by directly assigned work category ID; 'null' for uncategorized works")
 work_filter_parser.add_argument('measurement_unit', type=str, help="Filter by measurement unit ID")
 work_filter_parser.add_argument(
     'deleted', type=lambda x: x.lower() in ['true', '1'], help="Filter by deletion status")

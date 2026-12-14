@@ -6,6 +6,7 @@ from uuid import UUID
 
 from app.adapters._typing import normalize_result
 from app.database.managers.works_managers import WorksManager
+from app.database.models import Works
 from app.domain.works import Work
 from app.use_cases.works.dto import WorkListQuery
 from app.use_cases.works.ports import WorkRepository
@@ -55,6 +56,7 @@ class SQLAlchemyWorkRepository(WorkRepository):
             "measurement_unit": query.measurement_unit,
             "deleted": query.deleted,
             "category": query.category,
+            "conditions": (Works.category.is_(None),) if query.category_is_null else None,
         }
 
     def list_works(self, query: WorkListQuery) -> list[Work]:
