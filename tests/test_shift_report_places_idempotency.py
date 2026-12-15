@@ -474,12 +474,19 @@ def test_single_and_bulk_with_same_key_are_separate_operations(
 
 
 def test_different_actors_and_api_key_with_same_key_are_not_deduplicated(
-    client, jwt_token_admin, jwt_token_leader, payload, db_session
+    client, jwt_token_admin, jwt_token_leader, seed_leader, payload, db_session
 ):
-    from app.database.models import ApiKeys, KeyPermissionTypeRelations, PermissionTypes
+    from app.database.models import (
+        ApiKeys,
+        KeyPermissionTypeRelations,
+        PermissionTypes,
+        Projects,
+    )
     from app.domain.api_keys import hash_api_key
     from app.utils.api_key_permissions import set_api_key_permissions
 
+    # OK-156: the leader may bulk-assign only on a specification they lead.
+    db_session.get(Projects, UUID(payload["project"])).project_leader = UUID(seed_leader["user_id"])
     set_api_key_permissions()
     raw_key = str(uuid4())
     key = ApiKeys(api_key_id=uuid4(), name="k", api_key_hashed=hash_api_key(raw_key))

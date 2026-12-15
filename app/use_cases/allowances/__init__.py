@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from app.domain.allowances import (
     Allowance,
+    AllowanceForbiddenError,
     AllowanceNotFoundError,
     AllowanceValidationError,
     EmployeeAllowance,
@@ -62,6 +63,8 @@ class AllowanceRepository(Protocol):
         self, project_id: UUID, allowance_ids: list[UUID], created_by: UUID
     ) -> list[UUID]: ...
 
+    def get_project_leader_id(self, project_id: UUID) -> UUID | None: ...
+
 
 @dataclass(slots=True)
 class AllowanceUseCases:
@@ -103,6 +106,17 @@ class AllowanceUseCases:
         if updated is None:
             raise AllowanceNotFoundError("Allowance not found")
         return updated
+
+    def ensure_project_access(self, project_id: UUID, role: str, user_id: UUID) -> None:
+        """Explicit specification links: admin and manager any, a leader only his own.
+
+        Selection for shifts (`available_for_project_id`) is not checked here.
+        """
+        if role in {"admin", "manager"}:
+            return
+        if role == "project-leader" and self.repository.get_project_leader_id(project_id) == user_id:
+            return
+        raise AllowanceForbiddenError("Forbidden")
 
     def set_project_allowances(
         self, project_id: UUID, allowance_ids: list[UUID], actor_id: UUID

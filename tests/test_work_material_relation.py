@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_add_work_material_relation(client, jwt_token, seed_work, seed_material, db_session):
     from app.database.models import WorkMaterialRelations
 
@@ -121,3 +124,26 @@ def test_get_all_work_material_relations(
         == str(seed_work_material_relation["work_material_relation_id"])
         for rel in relations
     )
+
+
+@pytest.mark.parametrize(
+    "token, status",
+    [
+        ("jwt_token_admin", 200),
+        ("jwt_token_manager", 200),
+        ("jwt_token_leader", 403),
+        ("jwt_token_user", 403),
+    ],
+)
+def test_add_work_material_relation_roles(
+    client, request, seed_work, seed_material, db_session, token, status
+):
+    from app.database.models import WorkMaterialRelations
+
+    response = client.post(
+        "/work_material_relations/add",
+        json={"work": seed_work["work_id"], "material": seed_material["material_id"], "quantity": 1},
+        headers={"Authorization": f"Bearer {request.getfixturevalue(token)}"},
+    )
+    assert response.status_code == status, response.json
+    assert db_session.query(WorkMaterialRelations).count() == (1 if status == 200 else 0)

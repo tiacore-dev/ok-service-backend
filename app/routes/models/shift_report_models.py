@@ -47,7 +47,8 @@ for _model in (shift_report_create_model, shift_report_bulk_create_model):
             "combined with night_shift or extreme_conditions. OK-162: allowances "
             "assigned to each employee for the shift date are added automatically "
             "(once per allowance); omitted or [] does not disable them, use "
-            "excluded_allowances."
+            "excluded_allowances. Roles: admin, manager; project-leader only on "
+            "specifications they lead (403 otherwise)."
         ),
     )
     _model["excluded_allowances"] = fields.List(
@@ -57,7 +58,8 @@ for _model in (shift_report_create_model, shift_report_bulk_create_model):
             "Automatic (employee period) allowances not to apply to the created "
             "shifts; the same set for every shift. Ids that would not be applied "
             "anyway are ignored. Must not overlap allowances (400). Omitted or [] "
-            "keeps the automatic selection. Roles: admin, manager, project-leader."
+            "keeps the automatic selection. Roles: admin, manager; project-leader "
+            "only on specifications they lead (403 otherwise)."
         ),
     )
 shift_report_bulk_msg_model = Model(
@@ -78,7 +80,9 @@ shift_report_edit_model["allowances"] = fields.List(
         "([] removes all). Allowances kept from the saved selection keep their "
         "saved snapshot; added ones are validated and snapshotted from the catalog. "
         "New snapshots get their amount from the current base; work lines are "
-        "not repriced (only legacy night_shift/extreme_conditions changes do)."
+        "not repriced (only legacy night_shift/extreme_conditions changes do). "
+        "Roles: admin, manager; project-leader only on a shift of a specification "
+        "they lead (and on the target one when moving), 403 otherwise; user 403."
     ),
 )
 
@@ -230,7 +234,11 @@ shift_report_model = Model(
         "allowances": fields.List(
             fields.Nested(shift_report_allowance_model),
             required=False,
-            description="OK-161: allowance snapshots applied to the shift",
+            description=(
+                "OK-161: allowance snapshots applied to the shift. In "
+                "GET /shift_reports/{id}/view this and the allowance/payroll sums "
+                "are null for a project leader of another specification."
+            ),
         ),
         "shift_report_allowances_percentage_sum": fields.Float(
             required=False,

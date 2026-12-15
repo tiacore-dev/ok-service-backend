@@ -278,6 +278,7 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
             finish_browser_id=command.finish_browser_id,
             modified_browser_id=command.modified_browser_id,
             allowances=command.allowances,
+            allowance_project_leader=command.allowance_project_leader,
         )
         record = normalize_result(updated)
         if record is None:
@@ -376,6 +377,7 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
         idempotency: ShiftReportIdempotency | None,
         *,
         allow_signed: bool,
+        project_leader: UUID | None = None,
     ) -> list[ImportedShiftWork]:
         with self.details_manager.session_scope() as session:
             stored = (
@@ -390,6 +392,7 @@ class SQLAlchemyShiftReportRepository(ShiftReportRepository):
                     command.items,
                     command.created_by,
                     allow_signed=allow_signed,
+                    project_leader=project_leader,
                 )
                 result = [
                     ImportedShiftWork(detail_id, tuple(material_ids))

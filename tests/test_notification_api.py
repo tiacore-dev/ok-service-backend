@@ -1,5 +1,7 @@
 from uuid import UUID, uuid4
 
+import pytest
+
 from app.adapters.notifications import SQLAlchemyNotificationRepository
 from app.database.models import ApiKeys, KeyPermissionTypeRelations, PermissionTypes
 from app.domain.api_keys import hash_api_key
@@ -230,3 +232,33 @@ def test_mailing_journal_swagger():
     assert recipients['responses']['200']['schema']['$ref'].endswith('NotificationMailingRecipientList')
     assert set(spec['definitions']['NotificationMailing']['properties']) == MAILING_FIELDS
     assert 'browser_id' not in spec['definitions']['NotificationMailingRecipient']['properties']
+
+
+@pytest.mark.parametrize('token, user_key', [
+    ('jwt_token_manager', 'seed_manager'),
+    ('jwt_token_leader', 'seed_leader'),
+    ('jwt_token_user', 'seed_user'),
+])
+def test_admin_mailings_are_admin_only_personal_inbox_stays_open(client, request, db_session, seed_admin, token, user_key):
+    """OK-157: every administrative mailing route is 403 for non-admins; nothing is written."""
+    from app.database.models import NotificationMailings, Notifications
+
+    me = request.getfixturevalue(user_key)
+    auth = headers(request.getfixturevalue(token))
+    mailing_id, target = uuid4(), seed_admin['user_id']
+    bulk = {'recipient_user_ids': [me['user_id']], 'title': 'T', 'text': 'X', 'idempotency_key': 'ok-157'}
+    assert client.post('/notifications/admin/bulk', json=bulk, headers=auth).status_code == 403
+    for path in ('/admin/mailings', f'/admin/mailings?search=T&recipient_id={target}&date_from=0&date_to=1',
+                 f'/admin/mailings/{mailing_id}', f'/admin/mailings/{mailing_id}/recipients',
+                 f'/admin/users/{target}', f'/admin/users/{target}/push/subscriptions'):
+        assert client.get(f'/notifications{path}', headers=auth).status_code == 403, path
+    assert db_session.query(NotificationMailings).count() == 0
+    assert db_session.query(Notifications).count() == 0
+
+    # Personal notifications keep working for the same role.
+    notification = create_notification(me['user_id'])
+    assert client.get('/notifications/unread-count', headers=auth).json == {'count': 1}
+    assert len(client.get('/notifications', headers=auth).json['items']) == 1
+    client.set_cookie('browser_id', str(uuid4()))
+    assert client.post(f'/notifications/{notification.notification_id}/view', headers=auth).status_code == 200
+    assert client.get('/notifications/unread-count', headers=auth).json == {'count': 0}

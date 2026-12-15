@@ -113,6 +113,12 @@ class AllowancesManager(BaseDBManager):
             query = query.order_by(Allowances.name).offset(offset).limit(limit)
             return [record.to_dict() for record in session.scalars(query)]
 
+    def get_project_leader_id(self, project_id: UUID) -> UUID | None:
+        with self.session_scope() as session:
+            return session.scalar(
+                select(Projects.project_leader).where(Projects.project_id == project_id)
+            )
+
     def set_project_allowances(
         self, project_id: UUID, allowance_ids: Collection[UUID], created_by: UUID
     ) -> list[UUID]:

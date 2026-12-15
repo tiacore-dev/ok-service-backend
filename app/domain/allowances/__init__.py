@@ -31,6 +31,10 @@ class AllowanceNotFoundError(AllowanceError):
     """Allowance or specification cannot be found."""
 
 
+class AllowanceForbiddenError(AllowanceError):
+    """The actor may not manage allowances of this specification."""
+
+
 class AllowanceConflictError(AllowanceError):
     """Name taken, or the target is archived, deleted or cancelled."""
 

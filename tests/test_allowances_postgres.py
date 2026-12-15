@@ -152,14 +152,74 @@ def test_fixed_edit_to_three_decimals_is_rejected_under_lock(client, jwt_token_a
     assert response.status_code == 400
 
 
-@pytest.mark.parametrize("token", ["jwt_token_leader", "jwt_token_user"])
-def test_only_admin_configures_allowances(client, request, add_allowance, seed_project, token):
+@pytest.fixture
+def leader_project(db_session, seed_project, seed_leader):
+    """seed_project led by seed_leader (its default leader is seed_user)."""
+    db_session.get(Projects, UUID(seed_project["project_id"])).project_leader = UUID(seed_leader["user_id"])
+    db_session.commit()
+    return seed_project["project_id"]
+
+
+CATALOG_ROLES = [("jwt_token_admin", True), ("jwt_token_manager", True), ("jwt_token_leader", True), ("jwt_token_user", False)]
+
+
+@pytest.mark.parametrize("token, allowed", CATALOG_ROLES)
+def test_global_catalog_management_roles(client, request, db_session, add_allowance, token, allowed):
     headers = auth(request.getfixturevalue(token))
-    allowance_id = add_allowance("Север", available=False)
-    assert client.post("/allowances/add", json={"name": "N", "type": "fixed", "value": 1}, headers=headers).status_code == 403
-    assert client.patch(f"/allowances/{allowance_id}/edit", json={"value": 1}, headers=headers).status_code == 403
-    assert client.patch(f"/allowances/project/{seed_project['project_id']}/edit", json={"allowance_ids": []}, headers=headers).status_code == 403
-    assert client.get("/allowances/all", headers=headers).status_code == 200
+    existing = add_allowance("Север", available=False)
+    created = client.post("/allowances/add", json={"name": "N", "type": "fixed", "value": 1, "is_default": True}, headers=headers)
+    assert created.status_code == (200 if allowed else 403), created.json
+    for body in ({"value": 7}, {"is_default": True}, {"is_active": False}, {"is_active": True}):
+        response = client.patch(f"/allowances/{existing}/edit", json=body, headers=headers)
+        assert response.status_code == (200 if allowed else 403), response.json
+    db_session.expire_all()
+    row = db_session.get(Allowances, UUID(existing))
+    assert (row.value, row.is_default) == ((D(7), True) if allowed else (D(25), False))
+    assert db_session.query(Allowances).count() == (2 if allowed else 1)
+    assert client.get(f"/allowances/{existing}/view", headers=headers).status_code == (200 if allowed else 403)
+
+
+@pytest.mark.parametrize("token, allowed", CATALOG_ROLES)
+@pytest.mark.parametrize("query", ["", "?is_active=true", "?name=A&type=percentage", "?project_id={p}", "?available_for_project_id={p}&is_active=true"])
+def test_catalog_reads_need_catalog_role(client, request, seed_project, leader_project, token, allowed, query):
+    """A user sees allowances only on own shifts, never through the catalog."""
+    response = client.get("/allowances/all" + query.format(p=leader_project), headers=auth(request.getfixturevalue(token)))
+    assert response.status_code == (200 if allowed else 403), response.json
+
+
+SPEC_ROLES = [*CATALOG_ROLES[:3], ("jwt_token_other_leader", False), ("jwt_token_user", False)]
+
+
+@pytest.mark.parametrize("token, allowed", SPEC_ROLES)
+def test_specification_links_need_own_specification(client, request, db_session, add_allowance, leader_project, token, allowed):
+    a = add_allowance("Link", available=False)
+    headers = auth(request.getfixturevalue(token))
+    response = client.patch(f"/allowances/project/{leader_project}/edit", json={"allowance_ids": [a]}, headers=headers)
+    assert response.status_code == (200 if allowed else 403), response.json
+    assert db_session.query(ProjectAllowances).count() == (1 if allowed else 0)
+    assert client.get(f"/allowances/all?project_id={leader_project}", headers=headers).status_code == (200 if allowed else 403)
+    # Selection for shift workflows is not relationship management.
+    selectable = client.get(f"/allowances/all?available_for_project_id={leader_project}&is_active=true", headers=headers)
+    assert selectable.status_code == (403 if token == "jwt_token_user" else 200)
+
+
+def test_api_key_with_permission_still_manages_specification_links(client, db_session, add_allowance, leader_project):
+    from app.database.models import ApiKeys, KeyPermissionTypeRelations, PermissionTypes
+    from app.domain.api_keys import hash_api_key
+    from app.utils.api_key_permissions import set_api_key_permissions
+
+    a = add_allowance("Key", available=False)
+    set_api_key_permissions()
+    raw_key = str(uuid4())
+    key = ApiKeys(api_key_id=uuid4(), name="allowance-key", api_key_hashed=hash_api_key(raw_key))
+    db_session.add(key)
+    db_session.commit()
+    url, body = f"/allowances/project/{leader_project}/edit", {"allowance_ids": [a]}
+    assert client.patch(url, json=body, headers={"API-Key": raw_key}).status_code == 403
+    permission = db_session.query(PermissionTypes).filter_by(code="allowances-project-edit").one()
+    db_session.add(KeyPermissionTypeRelations(api_key_id=key.api_key_id, permission_type_id=permission.permission_type_id))
+    db_session.commit()
+    assert client.patch(url, json=body, headers={"API-Key": raw_key}).status_code == 200
 
 
 def test_duplicate_availability_is_rejected_by_the_database(db_session, add_allowance, seed_project, seed_admin):
@@ -287,10 +347,60 @@ def test_user_cannot_set_allowances(client, jwt_token_user, add_allowance, seed_
     assert response.status_code == 403
 
 
-def test_project_leader_can_apply_allowances(client, jwt_token_leader, add_allowance, seed_user, seed_project, work_line):
+@pytest.mark.parametrize("token, field, status", [
+    ("jwt_token_leader", "allowances", 200),
+    ("jwt_token_leader", "excluded_allowances", 200),
+    ("jwt_token_other_leader", "allowances", 403),
+    ("jwt_token_other_leader", "excluded_allowances", 403),
+    ("jwt_token_other_leader", None, 200),  # shift creation itself is not scoped
+])
+def test_project_leader_sets_allowances_only_on_own_specification(client, request, db_session, add_allowance, seed_user, seed_project, work_line, leader_project, token, field, status):
     a = add_allowance("A")
-    response = create(client, jwt_token_leader, shift_payload(seed_user, seed_project, work_line, allowances=[a]))
+    extra = {field: [a]} if field else {}
+    response = create(client, request.getfixturevalue(token), shift_payload(seed_user, seed_project, work_line, **extra))
+    assert response.status_code == status, response.json
+    assert db_session.query(ShiftReports).count() == (1 if status == 200 else 0)
+
+
+@pytest.mark.parametrize("token, can_view, can_modify", [
+    ("jwt_token_admin", True, True),
+    ("jwt_token_manager", True, True),
+    ("jwt_token_leader", True, True),
+    ("jwt_token_other_leader", False, False),
+    ("jwt_token_user", True, False),  # the shift employee
+])
+def test_shift_allowances_view_versus_modify(client, request, jwt_token_admin, db_session, add_allowance, seed_user, seed_project, work_line, leader_project, token, can_view, can_modify):
+    a, b = add_allowance("A"), add_allowance("B")
+    shift = create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line, allowances=[a])).json["shift_report_id"]
+    headers = auth(request.getfixturevalue(token))
+
+    view = client.get(f"/shift_reports/{shift}/view", headers=headers).json["shift_report"]
+    assert [item["name"] for item in view["allowances"] or []] == (["A"] if can_view else [])
+    assert (view["shift_report_payroll_sum"] is None) is not can_view
+    # The list is already scoped: an unrelated leader does not get the shift at all.
+    listed = client.get("/shift_reports/all", headers=headers).json["shift_reports"]
+    assert [[item["name"] for item in row["allowances"]] for row in listed] == ([["A"]] if can_view else [])
+
+    for body in ({"allowances": [a, b]}, {"allowances": []}):
+        response = client.patch(f"/shift_reports/{shift}/edit", json=body, headers=headers)
+        assert response.status_code == (200 if can_modify else 403), response.json
+    # Edit has no excluded_allowances: the field is dropped, never a write path.
+    response = client.patch(f"/shift_reports/{shift}/edit", json={"excluded_allowances": [a]}, headers=headers)
     assert response.status_code == 200, response.json
+    assert [name for name, *_ in snapshots(db_session, shift)] == ([] if can_modify else ["A"])
+    # Omitting allowances keeps ordinary edits working for every role.
+    response = client.patch(f"/shift_reports/{shift}/edit", json={"comment": "ok"}, headers=headers)
+    assert response.status_code == 200, response.json
+
+
+def test_project_leader_cannot_move_allowances_to_foreign_specification(client, jwt_token_admin, jwt_token_leader, db_session, add_allowance, seed_user, seed_project, work_line, leader_project, seed_project_other):
+    a = add_allowance("A")
+    shift = create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line)).json["shift_report_id"]
+    response = client.patch(f"/shift_reports/{shift}/edit", json={"project": seed_project_other["project_id"], "allowances": [a]}, headers=auth(jwt_token_leader))
+    assert response.status_code == 403, response.json
+    db_session.expire_all()
+    assert str(db_session.get(ShiftReports, UUID(shift)).project) == leader_project
+    assert snapshots(db_session, shift) == []
 
 
 # History
@@ -636,3 +746,43 @@ def test_api_key_permissions_are_registered_not_granted():
 
     codes = {code for code, _ in API_KEY_PERMISSIONS}
     assert {"allowances-create", "allowances-edit", "allowances-list", "allowances-view", "allowances-project-edit"} <= codes
+
+
+def test_edit_checks_leader_under_shift_lock_and_waits_for_leader_change(db_session, add_allowance, seed_user, seed_project, seed_leader, seed_other_leader, work_line, leader_project, client, jwt_token_admin):
+    """Allowance edit by a leader: FOR SHARE on the specification inside the write."""
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    from app.database.db_globals import engine
+    from app.database.managers.shift_reports_managers import ShiftReportsManager
+    from app.domain.shift_reports import ShiftReportForbiddenError
+    from tests.test_project_material_work_link_postgres import _wait_for_lock_wait
+
+    a = add_allowance("A")
+    shift = UUID(create(client, jwt_token_admin, shift_payload(seed_user, seed_project, work_line)).json["shift_report_id"])
+    leader = UUID(seed_leader["user_id"])
+
+    def change_leader():
+        with OrmSession(bind=engine) as other:
+            other.query(Projects).filter_by(project_id=UUID(leader_project)).update({"project_leader": UUID(seed_other_leader["user_id"])})
+            other.commit()
+
+    def edit(session, allowances):
+        return ShiftReportsManager(session=session).update_shift_report(
+            shift, allowances=allowances, allowance_project_leader=leader, updated_by=leader,
+        )
+
+    with OrmSession(bind=engine) as editor:
+        edit(editor, [UUID(a)])
+        thread = threading.Thread(target=change_leader)
+        thread.start()
+        _wait_for_lock_wait()
+        editor.commit()
+    thread.join(10)
+    assert [name for name, *_ in snapshots(db_session, str(shift))] == ["A"]
+
+    # The leader changed after that commit; the next write sees it under the lock.
+    with OrmSession(bind=engine) as editor, pytest.raises(ShiftReportForbiddenError):
+        edit(editor, [])
+    assert [name for name, *_ in snapshots(db_session, str(shift))] == ["A"]

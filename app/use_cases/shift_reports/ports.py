@@ -64,6 +64,8 @@ class ShiftReportBulkRepository(ShiftWorkAvailabilityReader, Protocol):
         """
         ...
 
+    def get_project_ids_by_leader(self, user_id: UUID) -> list[UUID]: ...
+
 
 class ShiftReportRepository(ShiftReportBulkRepository, Protocol):
     def create_shift_report(self, command: CreateShiftReportCommand) -> ShiftReport: ...
@@ -81,8 +83,6 @@ class ShiftReportRepository(ShiftReportBulkRepository, Protocol):
     def delete_shift_report(self, shift_report_id: UUID) -> bool: ...
 
     def list_shift_reports(self, **filters) -> tuple[int, list[ShiftReport]]: ...
-
-    def get_project_ids_by_leader(self, user_id: UUID) -> list[UUID]: ...
 
     def get_total_sum_by_shift_report(
         self, shift_report_id: UUID, *, include_unsigned: bool = False
@@ -124,8 +124,12 @@ class ShiftReportRepository(ShiftReportBulkRepository, Protocol):
         idempotency: ShiftReportIdempotency | None,
         *,
         allow_signed: bool,
+        project_leader: UUID | None = None,
     ) -> list[ImportedShiftWork]:
         """Add every work with its consumption in one transaction (OK-178).
+
+        With `project_leader`, the shift specification must be led by that user,
+        checked under the shift and project locks, so it cannot go stale.
 
         With `idempotency`, a key already stored for the same request returns the
         stored ids and writes nothing; for another request it raises a conflict.

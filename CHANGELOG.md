@@ -2,6 +2,44 @@
 
 ## [Unreleased]
 
+- OK-157: проверены права административных рассылок и журнала уведомлений
+  (`/notifications/admin/*`): уже только `admin`, `403` для `manager`,
+  `project-leader`, `user`. Код не менялся; добавлен регрессионный тест на
+  все административные маршруты для трёх ролей и на сохранность личных
+  уведомлений ([docs/notification-api.md](docs/notification-api.md)).
+
+- Права для функций спринта по матрице аналитика
+  ([docs/access-control-rules.md](docs/access-control-rules.md)). Миграций нет,
+  новых ролей и прав API-ключей нет.
+  **Изменение поведения API (расширение):**
+  - Справочник надбавок: `POST /allowances/add`, `PATCH /allowances/{id}/edit`
+    (вкл. архивацию и `is_default`) — теперь `admin`, `manager`,
+    `project-leader` (было только `admin`).
+  - `PATCH /allowances/project/{id}/edit` — `admin`, `manager` на любую
+    спецификацию, `project-leader` на свою (было только `admin`).
+  - `POST /work_material_relations/add` — `admin` и `manager` (было только
+    `admin`). Правка и удаление не менялись.
+  **Изменение поведения API (ограничение, возможен `403` у клиентов):**
+  - `GET /allowances/all` (любые фильтры, вкл. `available_for_project_id`) и
+    `GET /allowances/{id}/view` — `user` получает `403` (раньше любой
+    авторизованный). Свои применённые надбавки пользователь видит в сменах.
+  - `GET /allowances/all?project_id=` — прораб чужой спецификации `403`.
+  - `POST /shift_reports/add-bulk` (OK-156) — прораб чужой спецификации `403`
+    до записи; повтор с `Idempotency-Key` тоже проверяет права.
+  - `POST /shift_reports/import` (OK-178/OK-180) — прораб только в смены своих
+    спецификаций (`403`); проверка до повтора по ключу и под блокировкой
+    смены и `projects` в транзакции записи.
+  - `allowances`/`excluded_allowances` в `POST /shift_reports/add` и
+    `allowances` в `PATCH /shift_reports/{id}/edit` — прораб только в своей
+    спецификации (при переносе — и в целевой), иначе `403`. В правке
+    проверка идёт в транзакции под блокировкой смены и `FOR SHARE`
+    спецификаций. Без этих полей
+    создание и правка работают как раньше.
+  - `GET /shift_reports/{id}/view` — прорабу чужой спецификации `allowances`,
+    `shift_report_allowances_*` и `shift_report_payroll_sum` отдаются `null`.
+  Права `/employee_allowances/*` и API-ключей не менялись (ключ действует как
+  `admin`).
+
 - OK-132: жёсткое удаление места (`DELETE /places/{id}/delete/hard`) со
   связанными данными (связи со спецификацией, сменой, вложения) отдаёт `409`
   без каскада и `500`, данные не меняются

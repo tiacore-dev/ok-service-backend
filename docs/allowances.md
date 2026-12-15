@@ -198,7 +198,7 @@ is_active AND (is_default OR есть строка project_allowances для с�
 Все ответы — в обычном формате сервиса (`msg` + данные). `value` в JSON —
 число; для `percentage` это проценты (`25` = +25%).
 
-### Справочник (запись — только `admin`, чтение — любой авторизованный)
+### Справочник (запись и чтение — `admin`, `manager`, `project-leader`; `user` — 403)
 
 ```http
 POST /allowances/add
@@ -230,18 +230,20 @@ GET /allowances/{allowance_id}/view
 GET /allowances/all?available_for_project_id=<uuid>   # выбор для новой смены: активные
                                                        # по умолчанию + привязанные, без дублей
 GET /allowances/all?project_id=<uuid>                  # только явные привязки (редактор
-                                                       # привязок: сохраняет этот список обратно)
+                                                       # привязок: сохраняет этот список обратно);
+                                                       # права как у PATCH привязок, иначе 403
 GET /allowances/all?name=ноч&type=fixed&is_active=false&offset=0&limit=50
 → 200 {"msg": "...", "allowances": [ ...как в view... ]}
 ```
 
-### Доступность для спецификации (только `admin`)
+### Доступность для спецификации (`admin`, `manager`; `project-leader` — только своя)
 
 ```http
 PATCH /allowances/project/{project_id}/edit
 {"allowance_ids": ["<uuid>", "<uuid>"]}   # полный набор; [] — очистить
 → 200 {"msg": "...", "project_id": "...", "allowance_ids": [...]}
 → 404 проект или надбавка не найдены
+→ 403 user; project-leader чужой спецификации (projects.project_leader)
 ```
 
 ### Смены
@@ -253,7 +255,8 @@ POST /shift_reports/add          # и POST /shift_reports/add-bulk
 → 400 один ID в allowances и excluded_allowances
 → 422 {"msg": "...", "code": "ALLOWANCE_UNAVAILABLE", "allowance_ids": ["<uuid>"]}
 → 409 вместе с night_shift/extreme_conditions
-→ 403 роль user
+→ 403 роль user; project-leader с allowances/excluded_allowances в чужой
+      спецификации (add-bulk: project-leader чужой спецификации — всегда, OK-156)
 ```
 
 ```http
@@ -301,11 +304,32 @@ PATCH /shift_reports/{id}/edit
 
 ## Права
 
-- Справочник и доступность — `admin` (как справочники OK-164).
-- Выбор надбавок при создании и правке — `admin`, `manager`, `project-leader`
-  (те же роли, что для `short_shift`). Обычный пользователь не может менять
-  надбавки даже в своей неподписанной смене (`403`). Остальные правила
-  правки смен не менялись.
+- Справочник глобальный: создание, чтение (`GET /allowances/{id}/view`,
+  `GET /allowances/all` с любыми фильтрами, вкл. `available_for_project_id`),
+  правка, архивация/возврат, `is_default` — `admin`, `manager`,
+  `project-leader` без проверки владения; `user` — `403` везде. Пользователь
+  видит только надбавки, применённые к его сменам (`/shift_reports/*`).
+  Автоматическое применение надбавок на бэкенде от этого не зависит.
+- Явные привязки к спецификации (`PATCH /allowances/project/{id}/edit`,
+  `GET /allowances/all?project_id=`) — `admin`, `manager` на любую;
+  `project-leader` только где он `projects.project_leader`; иначе `403`.
+  `available_for_project_id` — выбор для смен, владение не проверяется.
+- Выбор надбавок при создании и правке смены (`allowances`,
+  `excluded_allowances`) — `admin`, `manager` и `project-leader`
+  спецификации смены (при переносе — и целевой); чужой прораб — `403`.
+  Обычный пользователь не может менять надбавки даже в своей неподписанной
+  смене (`403`). Владение прораба проверяется в транзакции записи под
+  блокировкой смены и `FOR SHARE` строк `projects` (исходная и целевая
+  спецификации): смена прораба или перенос не могут устареть между проверкой
+  и записью. В правке нет поля `excluded_allowances` (игнорируется). Правка
+  без поля `allowances` не проверяет владение.
+  Создание смены без этих полей прорабом не ограничено (как раньше).
+- Просмотр применённых надбавок (`GET /shift_reports/{id}/view`) — `admin`,
+  `manager`, сотрудник смены, прораб спецификации смены. Прорабу чужой
+  спецификации `allowances` и суммы надбавок/ФОТ
+  (`shift_report_allowances_*`, `shift_report_payroll_sum`) отдаются `null`;
+  остальная смена — как раньше. `GET /shift_reports/all` прораб и так видит
+  только свои спецификации.
 - Права API-ключей зарегистрированы и никому не выданы:
   `allowances-create`, `allowances-edit`, `allowances-list`, `allowances-view`,
   `allowances-project-edit`. Существующим ключам с `shift-reports-create`,
@@ -374,7 +398,8 @@ fixed и сведения о ставках); при пустой таблице
 
 1. Отрицательный итог ФОТ разрешён (как в Plan Tuner) — подтвердить.
 2. ~~Глобальная доступность~~ — `is_default` (OK-182).
-3. Кто, кроме `admin`, может настраивать справочник/доступность.
+3. ~~Кто, кроме `admin`, может настраивать справочник/доступность~~ —
+   `admin`, `manager`, `project-leader` (доступность — прораб только своей).
 4. Должен ли `user` иметь право выбирать надбавки в своей смене.
 
 ## Надбавки сотрудникам на период (OK-162)

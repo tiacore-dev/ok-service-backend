@@ -8,6 +8,7 @@ from app.domain.shift_reports import (
     ShiftReportValidationError,
 )
 
+from .create_shift_report import ensure_project_leader_owns
 from .dto import (
     IdempotencyKey,
     ImportedShiftWork,
@@ -49,6 +50,14 @@ class ImportShiftReportWorksUseCase:
             raise ShiftReportNotFoundError("Shift report not found")
         if actor.role == "user" and current.user != actor.user_id:
             raise ShiftReportForbiddenError("User cannot edit not his shift report")
+        # Before the replay lookup: a stored result needs current authorization too.
+        # The write repeats this check under the shift and project locks.
+        ensure_project_leader_owns(
+            self.repository,
+            actor,
+            [current.project],
+            "Project leader can import only into shifts of own specifications",
+        )
 
         command = replace(command, created_by=actor.user_id)
         idempotency = shift_report_idempotency(
@@ -62,5 +71,8 @@ class ImportShiftReportWorksUseCase:
             if stored is not None:
                 return stored
         return self.repository.import_shift_report_works(
-            command, idempotency, allow_signed=actor.role != "user"
+            command,
+            idempotency,
+            allow_signed=actor.role != "user",
+            project_leader=actor.user_id if actor.role == "project-leader" else None,
         )

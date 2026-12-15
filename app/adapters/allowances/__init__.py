@@ -102,6 +102,9 @@ class SQLAlchemyAllowanceRepository(AllowanceRepository):
     ) -> list[UUID]:
         return self.manager.set_project_allowances(project_id, allowance_ids, created_by)
 
+    def get_project_leader_id(self, project_id: UUID) -> UUID | None:
+        return self.manager.get_project_leader_id(project_id)
+
 
 def employee_allowance_dict_to_view(payload: dict[str, Any]) -> EmployeeAllowanceView:
     return EmployeeAllowanceView(

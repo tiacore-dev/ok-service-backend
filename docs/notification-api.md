@@ -21,6 +21,12 @@
 | GET /notifications/admin/mailings/{mailing_id} | notifications-admin-mailings-view | JWT администратора |
 | GET /notifications/admin/mailings/{mailing_id}/recipients | notifications-admin-mailings-recipients | JWT администратора |
 
+OK-157: все маршруты `/notifications/admin/*` (рассылка, журнал с поиском и
+фильтрами, карточка, получатели и счётчики прочтения) — только роль `admin`;
+`manager`, `project-leader`, `user` получают `403`. Свои уведомления, счётчик
+и отметка о прочтении доступны любой роли. Системные уведомления (комментарии,
+жизненный цикл смен) и фоновая доставка не ограничиваются.
+
 ## Автоматические уведомления о комментариях (OK-159)
 
 Новый комментарий смены или приёмки создаёт уведомление типа

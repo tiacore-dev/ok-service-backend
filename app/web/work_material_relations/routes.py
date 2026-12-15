@@ -15,7 +15,11 @@ from app.adapters.work_material_relations import (
     SQLAlchemyWorkMaterialRelationRepository,
     work_material_relation_entity_to_response,
 )
-from app.decorators import admin_required, api_key_or_jwt_required
+from app.decorators import (
+    admin_or_manager_required,
+    admin_required,
+    api_key_or_jwt_required,
+)
 from app.domain.work_material_relations import (
     WorkMaterialRelationNotFoundError,
     WorkMaterialRelationValidationError,
@@ -154,7 +158,10 @@ def _map_error(error: Exception):
 @work_material_relation_ns.route("/add")
 class WorkMaterialRelationAdd(Resource):
     @api_key_or_jwt_required
-    @admin_required
+    @admin_or_manager_required
+    @work_material_relation_ns.doc(
+        description="Catalog work-material link. Roles: admin, manager; others 403."
+    )
     @work_material_relation_ns.expect(work_material_relation_create_model, validate=False)
     @work_material_relation_ns.marshal_with(work_material_relation_msg_model)
     def post(self):

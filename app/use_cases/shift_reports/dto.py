@@ -128,6 +128,9 @@ class UpdateShiftReportCommand:
     modified_browser_id: UUID | None = None
     # None keeps the saved selection; a tuple replaces it ([] removes all).
     allowances: tuple[UUID, ...] | None = None
+    # Set for a project leader changing allowances: the write checks, under the
+    # shift lock, that this user leads the source and destination specifications.
+    allowance_project_leader: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

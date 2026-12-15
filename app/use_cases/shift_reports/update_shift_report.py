@@ -45,7 +45,13 @@ class UpdateShiftReportUseCase:
                 raise ShiftReportForbiddenError(
                     "Only admin, manager, and project leader can change allowances"
                 )
-            command = replace(command, allowances=tuple(sorted(set(command.allowances))))
+            command = replace(
+                command,
+                allowances=tuple(sorted(set(command.allowances))),
+                allowance_project_leader=(
+                    actor.user_id if actor.role == "project-leader" else None
+                ),
+            )
         if actor.role == "user" and command.deleted is True:
             raise ShiftReportForbiddenError("User cannot delete shift report")
         if actor.role == "user" and current.user != actor.user_id:

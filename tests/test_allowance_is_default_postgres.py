@@ -26,7 +26,6 @@ add_allowance = ok161.add_allowance
 other_project = ok161.other_project
 work_line = ok161.work_line
 assign = ok162.assign
-jwt_token_manager = ok162.jwt_token_manager
 sources = ok162.sources
 DEC_1 = ok162.DEC_1
 
@@ -88,11 +87,11 @@ def test_flag_is_false_by_default_set_on_create_and_kept_when_omitted(client, jw
     assert client.patch(f"/allowances/{plain}/edit", json={"is_default": "maybe"}, headers=headers).status_code == 400
 
 
-@pytest.mark.parametrize("token", ["jwt_token_leader", "jwt_token_manager"])
-def test_only_admin_sets_the_flag(client, request, add_allowance, token):
+@pytest.mark.parametrize("token, status", [("jwt_token_leader", 200), ("jwt_token_manager", 200), ("jwt_token_user", 403)])
+def test_catalog_roles_set_the_flag(client, request, add_allowance, token, status):
     allowance_id = add_allowance("A", available=False)
     response = client.patch(f"/allowances/{allowance_id}/edit", json={"is_default": True}, headers=auth(request.getfixturevalue(token)))
-    assert response.status_code == 403
+    assert response.status_code == status
 
 
 def test_swagger_documents_the_flag(test_app):

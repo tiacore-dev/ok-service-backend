@@ -169,6 +169,23 @@ class ShiftManager(BaseDBManager):
         )
 
 
+def ensure_leads_projects(session, project_ids, leader_id, message):
+    """Raise unless ``leader_id`` leads every project; call under the shift lock.
+
+    FOR SHARE on the project rows (in id order): a concurrent change of the
+    specification leader waits for this transaction, so the check cannot go stale.
+    """
+    leaders = dict(
+        session.query(Projects.project_id, Projects.project_leader)
+        .filter(Projects.project_id.in_(project_ids))
+        .order_by(Projects.project_id)
+        .with_for_update(read=True)
+        .all()
+    )
+    if any(leaders.get(project_id) != leader_id for project_id in project_ids):
+        raise ShiftReportForbiddenError(message)
+
+
 class ShiftReportsManager(ShiftManager):
     @property
     def model(self):
@@ -474,6 +491,7 @@ class ShiftReportsManager(ShiftManager):
             with self.session_scope() as session:
                 leave_check_date = data.pop("leave_check_date", None)
                 allowance_ids = data.pop("allowances", None)
+                allowance_leader = data.pop("allowance_project_leader", None)
                 operation = data.pop("lifecycle_operation", None)
                 actor_role = data.pop("lifecycle_actor_role", None)
                 record = (
@@ -484,6 +502,13 @@ class ShiftReportsManager(ShiftManager):
                 )
                 if not record:
                     return None
+                if allowance_ids is not None and allowance_leader is not None:
+                    ensure_leads_projects(
+                        session,
+                        {record.project, data.get("project") or record.project},
+                        allowance_leader,
+                        "Project leader can change allowances only on own specifications",
+                    )
                 if operation:
                     if record.leave_id is not None:
                         raise ShiftReportConflictError("Shift report linked to leave cannot be changed")
@@ -976,7 +1001,9 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             raise
 
-    def import_details(self, session, shift_report_id, items, created_by, *, allow_signed):
+    def import_details(
+        self, session, shift_report_id, items, created_by, *, allow_signed, project_leader=None
+    ):
         """OK-178: add work lines with hand-entered consumption in the caller's transaction.
 
         Only the submitted materials are written; norms are not applied. Returns
@@ -991,6 +1018,13 @@ class ShiftReportsDetailsManager(ShiftManager):
             raise ShiftReportConflictError("Deleted shift report cannot be changed")
         if shift.signed and not allow_signed:
             raise ShiftReportForbiddenError("User cannot edit signed shift report")
+        if project_leader is not None:
+            ensure_leads_projects(
+                session,
+                {shift.project},
+                project_leader,
+                "Project leader can import only into shifts of own specifications",
+            )
 
         # FOR SHARE, as material links do: a concurrent delete of the work waits.
         works = {

@@ -105,6 +105,7 @@
 | `400` | один `project_material` дважды в одном элементе | `{"msg": "items[0]: project_material is repeated"}` |
 | `400` | после округления `шт.` расход стал 0 | `{"msg": "items[0]: Shift report material quantity must be positive."}` |
 | `403` | роль `user`: чужая или подписанная смена; у API-ключа нет права | `{"msg": "User cannot edit signed shift report"}` |
+| `403` | `project-leader` не руководит спецификацией смены | `{"msg": "Project leader can import only into shifts of own specifications"}` |
 | `404` | смены нет | `{"msg": "Shift report not found"}` |
 | `409` | смена связана с отсутствием | `{"msg": "Shift report linked to leave cannot be changed"}` |
 | `409` | работа недоступна для категории исполнителя (цена `-1`) | `{"msg": ..., "code": ..., "work_ids": [...]}` |
@@ -130,7 +131,12 @@
   Фиксированные надбавки и снимки не меняются.
 - **Права и статус смены** — как у `PATCH /shift_reports/{id}/edit`: `user`
   заполняет только свою неподписанную смену; `admin`/`manager`/`project-leader`
-  могут заполнять и подписанную. Смена, связанная с отсутствием, не меняется.
+  могут заполнять и подписанную. `project-leader` — только смены спецификаций,
+  где он `projects.project_leader`, иначе `403`. Владение проверяется до поиска
+  сохранённого результата (повтор с `Idempotency-Key` не обходит текущие права)
+  и ещё раз в транзакции записи под блокировкой смены и `FOR SHARE` строки
+  `projects`: смена прораба или переносы смены не могут устареть между
+  проверкой и записью. Смена, связанная с отсутствием, не меняется.
   Удалённая (`deleted = true`) смена — `409 Deleted shift report cannot be
   changed`; повтор с тем же `Idempotency-Key` по-прежнему возвращает `200`.
   `created_by` строк — текущий пользователь.

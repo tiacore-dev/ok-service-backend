@@ -6,6 +6,7 @@ import pytest
 
 from app.adapters.shift_reports import SQLAlchemyShiftReportRepository
 from app.database.models import (
+    Projects,
     ProjectWorks,
     ShiftReportDetails,
     ShiftReportMaterials,
@@ -253,6 +254,11 @@ def test_bulk_short_shift_role_gate(
 
     user = db_session.get(Users, UUID(seed_admin["user_id"]))
     assert user is not None
+    if role == "project-leader":
+        from app.database.models import Projects
+
+        project = db_session.get(Projects, UUID(bulk_payload["project"]))
+        project.project_leader = user.user_id
     # Use an existing, but non-privileged, role.  ``accountant`` is not part
     # of the seeded roles and would test the foreign key rather than the gate.
     user.role = role
@@ -270,3 +276,45 @@ def test_bulk_normalizes_uuid_duplicates(client, jwt_token_admin, bulk_payload):
     response = post(client, jwt_token_admin, bulk_payload)
     assert response.status_code == 200, response.json
     assert len(response.json["shift_report_ids"]) == 2
+
+
+@pytest.mark.parametrize(
+    "token, status",
+    [
+        ("jwt_token_admin", 200),
+        ("jwt_token_manager", 200),
+        ("jwt_token_leader", 200),
+        ("jwt_token_other_leader", 403),
+        ("jwt_token_user", 403),
+    ],
+)
+def test_bulk_project_leader_needs_own_specification(
+    client, request, db_session, bulk_payload, seed_leader, token, status
+):
+    """OK-156: an unrelated leader is rejected before any shift is written."""
+    db_session.get(Projects, UUID(bulk_payload["project"])).project_leader = UUID(
+        seed_leader["user_id"]
+    )
+    db_session.commit()
+    response = post(client, request.getfixturevalue(token), bulk_payload)
+    assert response.status_code == status, response.json
+    assert db_session.query(ShiftReports).count() == (2 if status == 200 else 0)
+
+
+def test_bulk_replay_rechecks_current_project_leader(
+    client, jwt_token_leader, db_session, bulk_payload, seed_leader, seed_other_leader
+):
+    project = db_session.get(Projects, UUID(bulk_payload["project"]))
+    project.project_leader = UUID(seed_leader["user_id"])
+    db_session.commit()
+    headers = {"Authorization": f"Bearer {jwt_token_leader}", "Idempotency-Key": "ok-156"}
+    first = client.post("/shift_reports/add-bulk", json=bulk_payload, headers=headers)
+    assert first.status_code == 200, first.json
+
+    db_session.query(Projects).filter_by(project_id=UUID(bulk_payload["project"])).update(
+        {"project_leader": UUID(seed_other_leader["user_id"])}
+    )
+    db_session.commit()
+    replay = client.post("/shift_reports/add-bulk", json=bulk_payload, headers=headers)
+    assert replay.status_code == 403, replay.json
+    assert db_session.query(ShiftReports).count() == 2

@@ -113,12 +113,34 @@ endpoint будут получать `403`.
 
 ### Надбавки (OK-161)
 
-Справочник `/allowances/*` и доступность надбавок для спецификации меняет
-только `admin`; читать может любой авторизованный. Выбирать надбавки при
-создании и в `PATCH /shift_reports/{id}/edit` (поле `allowances`) могут
-`admin`, `manager` и `project-leader`; для `user` это `403`. Права API-ключей
-`allowances-*` зарегистрированы и никому не выданы. Подробно:
-[allowances.md](./allowances.md).
+| Действие | admin | manager | project-leader | user |
+|---|---|---|---|---|
+| `POST /allowances/add`, `PATCH /allowances/{id}/edit` (вкл. `is_active`, `is_default`) | да | да | да | 403 |
+| `GET /allowances/{id}/view`, `GET /allowances/all` (любые фильтры) | да | да | да | 403 |
+| `PATCH /allowances/project/{id}/edit`, `GET /allowances/all?project_id=` | да | да | своя спецификация, иначе 403 | 403 |
+| `GET /allowances/all?available_for_project_id=` | да | да | да | 403 |
+| `allowances`/`excluded_allowances` в `POST /shift_reports/add`, `add-bulk`, `PATCH .../edit` | да | да | спецификация смены своя, иначе 403 | 403 |
+| надбавки в `GET /shift_reports/{id}/view` | да | да | своя спецификация, иначе поля `null` | своя смена |
+
+Справочник глобальный, владение не проверяется. «Своя спецификация» —
+`projects.project_leader` = текущий пользователь. Права API-ключей
+`allowances-*` зарегистрированы и никому не выданы; ключ с правом действует
+как `admin`. Подробно: [allowances.md](./allowances.md).
+
+### Массовое создание смен (OK-156) и импорт в смену (OK-178/OK-180)
+
+`POST /shift_reports/add-bulk`: `admin`, `manager`, `project-leader` только
+своей спецификации; иначе `403` до любой записи. `POST /shift_reports/import`:
+`admin`, `manager`, `project-leader` только в смены своих спецификаций,
+`user` — только в свою смену. Повтор с `Idempotency-Key` проверяет текущие
+права. Подробно: [shift-report-bulk-create.md](./shift-report-bulk-create.md),
+[shift-report-import.md](./shift-report-import.md).
+
+### Связи работ и материалов справочника
+
+`POST /work_material_relations/add` — `admin` и `manager`. Правка и удаление
+(`PATCH .../edit`, `DELETE .../delete/hard`) пока только `admin`: матрица их
+не описывает, правило не менялось.
 
 ### Надбавки сотрудникам на период (OK-162)
 
@@ -131,10 +153,10 @@ endpoint будут получать `403`.
 | `PATCH /employee_allowances/{id}/cancel` | да | да | да | 403 | `employee-allowances-cancel` |
 
 Декоратор `admin_manager_or_project_leader_required`. Ограничений
-видимости сотрудников по ролям в сервисе нет, поэтому назначения любого
-сотрудника доступны всем трём ролям; новой модели владения нет. Отмена —
-логическая (`cancelled = true`), удаления нет. Справочник надбавок и
-доступность по спецификациям (OK-161) по-прежнему только `admin`.
+видимости сотрудников по ролям в сервисе нет (`/users/*` читает любой
+авторизованный), поэтому назначения любого сотрудника доступны всем трём
+ролям; новой модели владения нет. Отмена — логическая (`cancelled = true`),
+удаления нет. Права на справочник и доступность — см. OK-161 выше.
 
 Права API-ключей — по одному на маршрут, зарегистрированы и никому не
 выданы. Автоматическое применение надбавки при создании смены не требует

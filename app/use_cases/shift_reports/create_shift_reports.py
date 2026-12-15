@@ -3,7 +3,7 @@ from uuid import UUID
 
 from app.domain.shift_reports import ShiftReportValidationError
 
-from .create_shift_report import CreateShiftReportUseCase
+from .create_shift_report import CreateShiftReportUseCase, ensure_project_leader_owns
 from .dto import CreateShiftReportCommand, IdempotencyKey, ShiftReportActor
 from .idempotency import shift_report_idempotency
 from .ports import ShiftReportBulkRepository
@@ -27,6 +27,13 @@ class CreateShiftReportsUseCase:
             prepared = CreateShiftReportUseCase.prepare(command, actor)
             unique_commands.setdefault(prepared.user, prepared)
         prepared_commands = list(unique_commands.values())
+        # OK-156: before the replay lookup, so a stored result is not returned either.
+        ensure_project_leader_owns(
+            self.repository,
+            actor,
+            {command.project for command in prepared_commands},
+            "Project leader can assign shifts only on own specifications",
+        )
         idempotency = shift_report_idempotency(
             "shift_reports.add-bulk", idempotency_key, prepared_commands
         )

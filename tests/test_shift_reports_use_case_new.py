@@ -727,8 +727,13 @@ def test_bulk_create_deduplicates_users_and_sets_actor(role):
     )
 
     repository = Mock()
+    project = uuid4()
+    repository.get_project_ids_by_leader.return_value = [project]
     user_ids = [uuid4(), uuid4()]
-    commands = [CreateShiftReportCommand(user=user, date=1) for user in user_ids * 2]
+    commands = [
+        CreateShiftReportCommand(user=user, date=1, project=project)
+        for user in user_ids * 2
+    ]
     actor = ShiftReportActor(role=role, user_id=uuid4())
     result = CreateShiftReportsUseCase(repository).execute(commands, actor)
     actual = repository.create_shift_reports.call_args.args[0]

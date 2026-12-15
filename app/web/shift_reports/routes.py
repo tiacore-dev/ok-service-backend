@@ -117,6 +117,7 @@ from app.use_cases.shift_reports import (
 )
 from app.use_cases.shift_reports.create_shift_reports import CreateShiftReportsUseCase
 from app.use_cases.shift_reports.dto import IdempotencyKey
+from app.use_cases.shift_reports.get_shift_report import can_view_shift_allowances
 from app.web._typing import (
     get_optional_bool,
     get_optional_float,
@@ -415,6 +416,15 @@ def _with_allowances(payloads: list[dict[str, Any]], *, include_unsigned: bool) 
         payload["shift_report_payroll_sum"] = float(base + percentage + fixed)
 
 
+_ALLOWANCE_FIELDS = (
+    "allowances",
+    "shift_report_allowances_percentage_sum",
+    "shift_report_allowances_fixed_sum",
+    "shift_report_allowances_sum",
+    "shift_report_payroll_sum",
+)
+
+
 def _map_error(error: Exception):
     if isinstance(error, ShiftReportWorkUnavailableError):
         _abort_work_unavailable(error)
@@ -532,7 +542,11 @@ class ShiftReportAdd(Resource):
 class ShiftReportBulkAdd(Resource):
     @api_key_or_jwt_required
     @shift_report_ns.expect(shift_report_bulk_create_model, validate=False)
-    @shift_report_ns.doc(params=IDEMPOTENCY_KEY_DOC)
+    @shift_report_ns.doc(
+        params=IDEMPOTENCY_KEY_DOC,
+        description="OK-156: admin, manager; project-leader only on a specification "
+        "they lead (403 otherwise, nothing is created); user 403.",
+    )
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
     )
@@ -574,7 +588,9 @@ class ShiftReportImport(Resource):
         description="OK-178: fill an existing shift with completed works and "
         "their actual material consumption in one transaction. Only the submitted "
         "materials are saved; norms are not applied. Same editing rules as "
-        "PATCH /shift_reports/{id}/edit. See docs/shift-report-import.md.",
+        "PATCH /shift_reports/{id}/edit. Roles: admin, manager; project-leader "
+        "only into shifts of specifications they lead (403); user only into his own "
+        "shift. See docs/shift-report-import.md.",
     )
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
@@ -639,8 +655,9 @@ class ShiftReportView(Resource):
             f"Request to view shift report: {report_id}", extra={"login": current_user}
         )
         try:
+            actor = _actor(current_user)
             report = GetShiftReportUseCase(repository=_repository()).execute(
-                _parse_uuid(report_id), _actor(current_user)
+                _parse_uuid(report_id), actor
             )
             response = shift_report_entity_to_response(report)
             relation_repository = SQLAlchemyPlaceRelationRepository()
@@ -666,6 +683,10 @@ class ShiftReportView(Resource):
                 )
             )
             _with_allowances([response], include_unsigned=False)
+            if not can_view_shift_allowances(_repository(), report, actor):
+                # The payroll total would reveal the allowance amounts too.
+                for field in _ALLOWANCE_FIELDS:
+                    response[field] = None
             return {
                 "msg": "Shift report found successfully",
                 "shift_report": response,

@@ -157,24 +157,6 @@ def test_assignment_does_not_require_specification_availability(add_allowance, a
     assign(seed_user["user_id"], add_allowance("Не привязана", available=False))
 
 
-@pytest.fixture
-def jwt_token_manager(test_app, db_session):
-    from tests.conftest import create_session_bound_access_token
-
-    manager = Users(
-        user_id=uuid4(), login="test_manager", name="Test Manager", role="manager",
-        created_by=uuid4(), deleted=False,
-    )
-    manager.created_by = manager.user_id
-    manager.set_password("qweasdzcx")
-    db_session.add(manager)
-    db_session.commit()
-    with test_app.app_context():
-        return create_session_bound_access_token(
-            {"login": "test_manager", "role": "manager", "user_id": str(manager.user_id)}
-        )
-
-
 @pytest.mark.parametrize("token", ["jwt_token_admin", "jwt_token_manager", "jwt_token_leader"])
 def test_admin_manager_and_leader_manage_assignments(client, request, db_session, add_allowance, seed_user, token):
     headers = auth(request.getfixturevalue(token))
@@ -209,14 +191,6 @@ def test_user_gets_403_on_every_assignment_operation(client, jwt_token_user, db_
     db_session.expire_all()
     row = db_session.query(EmployeeAllowances).one()
     assert (row.end_date, row.cancelled) == (DEC_5, False)
-
-
-def test_catalog_and_availability_stay_admin_only_for_manager(client, jwt_token_manager, add_allowance, seed_project):
-    headers = auth(jwt_token_manager)
-    a = add_allowance("A", available=False)
-    assert client.post("/allowances/add", json={"name": "N", "type": "fixed", "value": 1}, headers=headers).status_code == 403
-    assert client.patch(f"/allowances/{a}/edit", json={"value": 1}, headers=headers).status_code == 403
-    assert client.patch(f"/allowances/project/{seed_project['project_id']}/edit", json={"allowance_ids": [a]}, headers=headers).status_code == 403
 
 
 def test_inactive_employee_is_eligible_deleted_is_not(db_session, add_allowance, assign, seed_user, seed_leader):

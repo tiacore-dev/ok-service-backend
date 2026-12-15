@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from uuid import UUID
 
@@ -16,8 +17,25 @@ from .dto import (
     ShiftReportActor,
 )
 from .idempotency import shift_report_idempotency
-from .ports import ShiftReportRepository
+from .ports import ShiftReportBulkRepository, ShiftReportRepository
 from .work_availability import ensure_new_shift_details_available
+
+
+def ensure_project_leader_owns(
+    repository: ShiftReportBulkRepository,
+    actor: ShiftReportActor,
+    projects: Iterable[UUID | None],
+    message: str,
+) -> None:
+    """A project leader acts only on specifications led by the actor (`projects.project_leader`).
+
+    Other roles pass: their own role checks live in the calling use case.
+    """
+    if actor.role != "project-leader":
+        return
+    owned = set(repository.get_project_ids_by_leader(actor.user_id))
+    if any(project not in owned for project in projects):
+        raise ShiftReportForbiddenError(message)
 
 
 @dataclass(slots=True)
@@ -31,6 +49,14 @@ class CreateShiftReportUseCase:
         idempotency_key: IdempotencyKey | None = None,
     ) -> UUID:
         command = self.prepare(command, actor)
+        # Shift creation itself is not scoped; choosing or excluding allowances is.
+        if command.allowances or command.excluded_allowances:
+            ensure_project_leader_owns(
+                self.repository,
+                actor,
+                [command.project],
+                "Project leader can set allowances only on own specifications",
+            )
         idempotency = shift_report_idempotency(
             "shift_reports.add", idempotency_key, [command]
         )

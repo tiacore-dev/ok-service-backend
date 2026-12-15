@@ -18,11 +18,11 @@ from app.adapters.allowances import (
 )
 from app.decorators import (
     admin_manager_or_project_leader_required,
-    admin_required,
     api_key_or_jwt_required,
 )
 from app.domain.allowances import (
     AllowanceConflictError,
+    AllowanceForbiddenError,
     AllowanceNotFoundError,
     AllowanceValidationError,
 )
@@ -66,7 +66,16 @@ from app.web._typing import required_uuid, to_plain_dict
 
 logger = logging.getLogger("ok_service")
 
-allowance_ns = Namespace("allowances", description="Payroll allowance catalog (OK-161)")
+allowance_ns = Namespace(
+    "allowances",
+    description=(
+        "Payroll allowance catalog (OK-161). Global: admin, manager and "
+        "project-leader create, view, list, edit, archive and set is_default; "
+        "user 403 on every catalog route and filter. Explicit specification "
+        "links (project/{id}/edit, all?project_id=): admin and manager any, "
+        "project-leader only specifications they lead, otherwise 403."
+    ),
+)
 
 for _model in (
     allowance_create_model,
@@ -134,8 +143,15 @@ def _body(schema) -> dict[str, Any]:
     return cast(dict[str, Any], schema.load(raw))
 
 
+def _ensure_project_access(use_cases: AllowanceUseCases, project_id: UUID) -> None:
+    user = _current_user()
+    use_cases.ensure_project_access(project_id, str(user.get("role") or ""), _actor_id())
+
+
 def _handle(action: str, error: Exception):
     logger.error(f"Error {action} allowance: {error}", extra={"login": _current_user()})
+    if isinstance(error, AllowanceForbiddenError):
+        return {"msg": str(error)}, 403
     if isinstance(error, AllowanceNotFoundError):
         return {"msg": str(error)}, 404
     if isinstance(error, AllowanceConflictError):
@@ -150,7 +166,7 @@ def _handle(action: str, error: Exception):
 @allowance_ns.route("/add")
 class AllowanceAdd(Resource):
     @api_key_or_jwt_required
-    @admin_required
+    @admin_manager_or_project_leader_required
     @allowance_ns.expect(allowance_create_model, validate=False)
     @allowance_ns.marshal_with(allowance_msg_model)
     def post(self):
@@ -177,6 +193,7 @@ class AllowanceAdd(Resource):
 @allowance_ns.route("/<string:allowance_id>/view")
 class AllowanceView(Resource):
     @api_key_or_jwt_required
+    @admin_manager_or_project_leader_required
     @allowance_ns.marshal_with(allowance_response)
     def get(self, allowance_id):
         try:
@@ -192,7 +209,7 @@ class AllowanceView(Resource):
 @allowance_ns.route("/<string:allowance_id>/edit")
 class AllowanceEdit(Resource):
     @api_key_or_jwt_required
-    @admin_required
+    @admin_manager_or_project_leader_required
     @allowance_ns.expect(allowance_edit_model, validate=False)
     @allowance_ns.marshal_with(allowance_msg_model)
     def patch(self, allowance_id):
@@ -222,6 +239,7 @@ class AllowanceEdit(Resource):
 @allowance_ns.route("/all")
 class AllowanceAll(Resource):
     @api_key_or_jwt_required
+    @admin_manager_or_project_leader_required
     @allowance_ns.expect(allowance_filter_parser)
     @allowance_ns.marshal_with(allowance_all_response)
     def get(self):
@@ -230,7 +248,12 @@ class AllowanceAll(Resource):
                 dict[str, Any],
                 AllowanceFilterSchema().load(to_plain_dict(request.args, "Query is required")),
             )
-            allowances = _use_cases().list(AllowanceListQuery(**args))
+            use_cases = _use_cases()
+            # Explicit links are relationship management; available_for_project_id
+            # is selection for shifts and stays open.
+            if args.get("project_id") is not None:
+                _ensure_project_access(use_cases, args["project_id"])
+            allowances = use_cases.list(AllowanceListQuery(**args))
             return {
                 "msg": "Allowances found successfully",
                 "allowances": [allowance_entity_to_response(item) for item in allowances],
@@ -242,13 +265,15 @@ class AllowanceAll(Resource):
 @allowance_ns.route("/project/<string:project_id>/edit")
 class ProjectAllowancesEdit(Resource):
     @api_key_or_jwt_required
-    @admin_required
+    @admin_manager_or_project_leader_required
     @allowance_ns.expect(project_allowances_model, validate=False)
     @allowance_ns.marshal_with(project_allowances_response)
     def patch(self, project_id):
         try:
+            use_cases = _use_cases()
+            _ensure_project_access(use_cases, _parse_id(project_id))
             data = _body(ProjectAllowancesSchema())
-            ids = _use_cases().set_project_allowances(
+            ids = use_cases.set_project_allowances(
                 _parse_id(project_id), data["allowance_ids"], _actor_id()
             )
             return {

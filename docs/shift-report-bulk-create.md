@@ -38,7 +38,9 @@ deleted project`, даже если её статус остался `in_progres
 
 Права совпадают с одиночным созданием: роль `user` не может создавать смены
 (`403`); передавать `short_shift` могут только `admin`, `manager` и
-`project-leader`. `created_by` у всех созданных записей — текущий пользователь.
+`project-leader`. OK-156: `project-leader` создаёт пакет только в
+спецификации, где он `projects.project_leader`; иначе `403` до любой записи и
+до поиска сохранённого результата по `Idempotency-Key`. `created_by` у всех созданных записей — текущий пользователь.
 
 Для API-ключа требуется отдельное право `shift-reports-create-bulk` с точным
 маршрутом `POST /shift_reports/add-bulk`. Bootstrap добавляет его в справочник

@@ -378,6 +378,81 @@ def test_deleted_shift_rejects_new_import_but_replay_still_succeeds(client, jwt_
     assert counts(db_session) == (1, 0)
 
 
+@pytest.fixture
+def led_shift(db_session, shift_id, seed_project, seed_leader):
+    """Shift of seed_user on seed_project, now led by seed_leader."""
+    set_leader(db_session, seed_project, seed_leader)
+    return shift_id
+
+
+def set_leader(db_session, project, leader):
+    db_session.query(Projects).filter_by(project_id=UUID(project["project_id"])).update(
+        {"project_leader": UUID(leader["user_id"])}
+    )
+    db_session.commit()
+
+
+@pytest.mark.parametrize("token, status", [
+    ("jwt_token_admin", 200),
+    ("jwt_token_manager", 200),
+    ("jwt_token_leader", 200),
+    ("jwt_token_other_leader", 403),
+    ("jwt_token_user", 200),  # shift owner; a foreign shift is covered above
+])
+def test_import_roles_and_specification_ownership(client, request, db_session, led_shift, pw, token, status):
+    response = post(client, request.getfixturevalue(token), led_shift, item(pw))
+    assert response.status_code == status, response.json
+    assert counts(db_session) == ((1, 0) if status == 200 else (0, 0))
+
+
+def test_replay_rechecks_current_project_leader(client, jwt_token_leader, db_session, led_shift, pw, seed_project, seed_other_leader):
+    assert post(client, jwt_token_leader, led_shift, item(pw), key="pl-1").status_code == 200
+    set_leader(db_session, seed_project, seed_other_leader)
+    replay = post(client, jwt_token_leader, led_shift, item(pw), key="pl-1")
+    assert (replay.status_code, replay.json["msg"]) == (403, "Project leader can import only into shifts of own specifications")
+    assert counts(db_session) == (1, 0)
+
+
+def test_leader_change_waits_for_running_import_and_is_checked_under_lock(db_session, led_shift, pw, seed_project, seed_leader, seed_other_leader):
+    """FOR SHARE on the project: the ownership seen by the import cannot go stale."""
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    from app.database.db_globals import engine
+    from app.database.managers.shift_reports_managers import ShiftReportsDetailsManager
+    from app.domain.shift_reports import ShiftReportForbiddenError
+    from app.use_cases.shift_reports.dto import ImportShiftWorkCommand
+    from tests.test_project_material_work_link_postgres import _wait_for_lock_wait
+
+    leader = UUID(seed_leader["user_id"])
+    items = (ImportShiftWorkCommand(UUID(pw), D(1), ()),)
+
+    def change_leader():
+        with OrmSession(bind=engine) as other:
+            other.query(Projects).filter_by(project_id=UUID(seed_project["project_id"])).update(
+                {"project_leader": UUID(seed_other_leader["user_id"])}
+            )
+            other.commit()
+
+    with OrmSession(bind=engine) as importer:
+        ShiftReportsDetailsManager(session=importer).import_details(
+            importer, UUID(led_shift), items, leader, allow_signed=True, project_leader=leader,
+        )
+        thread = threading.Thread(target=change_leader)
+        thread.start()
+        _wait_for_lock_wait()
+        importer.commit()
+    thread.join(10)
+    assert counts(db_session) == (1, 0)
+
+    # The change committed after the import; a later write sees it under the lock.
+    with OrmSession(bind=engine) as importer, pytest.raises(ShiftReportForbiddenError):
+        ShiftReportsDetailsManager(session=importer).import_details(
+            importer, UUID(led_shift), items, leader, allow_signed=True, project_leader=leader,
+        )
+
+
 # --- idempotency and concurrency ----------------------------------------------------
 
 
