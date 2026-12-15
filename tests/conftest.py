@@ -768,6 +768,35 @@ def jwt_token_other_leader(test_app, seed_other_leader):
 
 
 @pytest.fixture
+def seed_manager(db_session):
+    from app.database.models import Users
+
+    user = db_session.query(Users).filter_by(login="test_manager").first()
+    if not user:
+        user_id = uuid4()
+        user = Users(
+            user_id=user_id,
+            login="test_manager",
+            name="Test Manager",
+            role="manager",
+            created_by=user_id,
+            deleted=False,
+        )
+        user.set_password("qweasdzcx")
+        db_session.add(user)
+        db_session.commit()
+    return user.to_dict()
+
+
+@pytest.fixture
+def jwt_token_manager(test_app, seed_manager):
+    with test_app.app_context():
+        return create_session_bound_access_token(
+            {key: seed_manager[key] for key in ("login", "role", "user_id")}
+        )
+
+
+@pytest.fixture
 def seed_project_own(db_session, seed_leader, seed_object):
     """Создаёт проект, которым владеет seed_leader."""
     from app.database.models import Projects

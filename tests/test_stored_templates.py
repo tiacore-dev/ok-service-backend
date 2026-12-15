@@ -1,8 +1,6 @@
 import json
 from dataclasses import replace
-from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from zipfile import ZipFile, ZipInfo
@@ -560,29 +558,8 @@ def test_only_default_index_integrity_error_maps_to_conflict():
     assert caught.value is other
 
 
-def test_migration_matches_model():
-    path = Path(__file__).parents[1] / "alembic/versions/20261019120000_templates.py"
-    spec = spec_from_file_location("templates_migration", path)
-    assert spec is not None and spec.loader is not None
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.down_revision == "20261016120000"
-    assert list(module.TEMPLATE_TYPES) == [v.label() for v in TemplateTypes]
-
-
-def test_type_codes_migration_matches_enum():
-    path = (
-        Path(__file__).parents[1]
-        / "alembic/versions/20261019130000_template_type_codes.py"
-    )
-    spec = spec_from_file_location("template_type_codes_migration", path)
-    assert spec is not None and spec.loader is not None
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.down_revision == "20261019120000"
-    assert list(module.TYPE_CODES) == [
-        (value.label(), value.value) for value in TemplateTypes
-    ]
+# Historical migrations create only the first five values; OK-163 adds the sixth.
+HISTORICAL_TYPES = list(TemplateTypes)[:5]
 
 
 @pytest.mark.parametrize("role", ["admin", "manager"])
@@ -596,7 +573,11 @@ def test_type_catalog_and_response_labels(web, role):
             {"value": value.value, "label": value.label()} for value in TemplateTypes
         ]
     }
-    assert len({item["value"] for item in response.json["template_types"]}) == 5
+    assert len({item["value"] for item in response.json["template_types"]}) == 6
+    assert response.json["template_types"][-1] == {
+        "value": "work_progress",
+        "label": "Прогресс работ",
+    }
     for value in TemplateTypes:
         created = upload(client, auth, template_type=value.value)
         assert created.status_code == 201

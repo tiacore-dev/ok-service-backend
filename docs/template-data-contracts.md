@@ -3,7 +3,7 @@
 ## Статус
 
 Контракт согласован в обсуждении 19–20.10.2026. Схемы находятся в
-`app/schemas/template_data_schemas.py`; `TEMPLATE_DATA_SCHEMAS` связывает пять
+`app/schemas/template_data_schemas.py`; `TEMPLATE_DATA_SCHEMAS` связывает шесть
 значений `TemplateTypes` с отдельными Marshmallow-схемами. Функция
 `template_data_schema(template_type)` возвращает новый экземпляр схемы.
 Неизвестный тип отклоняется с `ValueError`.
@@ -61,7 +61,9 @@
 | `ProjectWorkPrintSchema` | `project_work_id`, nullable `project_work_name`, nullable `price` |
 | `ProjectMaterialPrintSchema` | `project_material_id`, nullable `project_material_name`, `material`, nullable `price` |
 
-`work_prices` относится к расценкам каталога по разрядам. Для `by_estimate`
+`work_prices` относится к расценкам каталога по разрядам: только неудалённые
+строки; активные дубли одного разряда передаются все, без выбора одной
+([work-price-consistency.md](./work-price-consistency.md)). Для `by_estimate`
 используется именно `project_work.price`, а не цена из `work_prices`.
 Имена позиции спецификации и каталога сохраняются раздельно; подмена одного
 другим или скрытый fallback не выполняются в схеме.
@@ -112,8 +114,15 @@ shift_reports[]: ShiftReportRegistryPrintSchema
 Содержит данные реестра: ID и номер смены, исполнителя, спецификацию, объект,
 даты, координаты и расстояния начала/окончания, UUID браузеров, признаки
 `signed`, `deleted`, `night_shift`, `extreme_conditions`, `short_shift`,
-`leave_id`, комментарий, аудит создания/согласования/изменения и обе суммы:
-`shift_report_details_sum`, `shift_report_details_summ_by_estimate`.
+`leave_id`, комментарий, аудит создания/согласования/изменения и суммы:
+`shift_report_details_sum` (базовый ФОТ — Σ строк работ),
+`shift_report_details_summ_by_estimate`, а также надбавки смены:
+`allowances[]` (снимки `allowance_id`, `name`, `type`, `value`, `amount`),
+`shift_report_allowances_percentage_sum`, `shift_report_allowances_fixed_sum`,
+`shift_report_allowances_sum` и `shift_report_payroll_sum` = база + надбавки.
+Надбавки считаются только у смены со строками работ; процентная — от базы
+своей смены. Формулы и округление — [allowances.md](./allowances.md#расчёт).
+Эти поля есть и в `shift_report`, и в сменах ведомости.
 
 UUID браузеров включают nullable-поля `start_browser_id`, `finish_browser_id`
 и `modified_browser_id` (браузер последнего успешного edit). Они также доступны
@@ -159,6 +168,7 @@ data[]:
   leave[]: LeavePrintSchema
   shift_report[]: ShiftReportWithDetailsPrintSchema
 total_summ: number
+total_payroll_sum: number
 ```
 
 В `parameters.user` — тот же выбранный исполнитель, что и в корневом `user`.
@@ -189,6 +199,10 @@ SUM(shift_report_details.quantity × project_works.price)
 Отсутствия отображаются информационно, начислений по ним нет.
 Не использовать сохранённую `detail.summ` или добавлять стоимость материалов
 к зарплатному итогу.
+
+`total_payroll_sum` — ФОТ исполнителя за период: Σ `shift_report_payroll_sum`
+смен ведомости (база строк + процентные и fixed надбавки). Это деньги
+исполнителю, в отличие от сметного `total_summ`.
 
 ## `object_report` — отчёт по объектам
 
@@ -250,13 +264,86 @@ objects[]:
 `BuildDocumentData`; SQLAlchemy-адаптер читает данные и формирует отдельные
 печатные структуры без вызова ORM `to_dict()`.
 
+## `work_progress` — прогресс работ
+
+Добавлено в OK-163. Входная схема `WorkProgressRequestSchema`: `search`
+(строка или `null`), массивы UUID `objects`, `projects`; всё необязательно,
+периода нет. Правила отбора, доступа и миграции — в
+[templates.md](./templates.md#прогресс-работ-work_progress-ok-163).
+
+Корень `WorkProgressTemplateDataSchema`:
+
+```text
+parameters:
+  search: string | null
+  objects[]: ObjectPrintSchema
+  projects[]: ProjectPrintSchema
+total: WorkProgressStats            # итог работ по всей выборке
+material_totals: MaterialProgressStats
+objects[]:
+  object_id, name, address           # ObjectPrintSchema
+  status: string | null              # objects.status
+  status_label: string | null        # object_statuses.name
+  stats: WorkProgressStats
+  material_totals: MaterialProgressStats
+  projects[]:
+    project_id, name                 # ProjectPrintSchema
+    status                           # pending | in_progress | works_completed | closed
+    status_label                     # ProjectStatus.label
+    payroll_plan: number | null      # плановый ФОТ, projects.payroll_plan
+    stats: WorkProgressStats
+    material_totals: MaterialProgressStats
+    works[]: WorkProgressStats + work_id, project_work_name (null)
+    materials[]: MaterialProgressStats + material_id, material_name (null)
+```
+
+`WorkProgressStats` — поля статистики работ экрана, все `number | null`:
+
+| Поле | Смысл |
+| --- | --- |
+| `project_work_quantity` | План, количество (`project_works.quantity`) |
+| `project_work_summ` | План, сметная стоимость (`quantity × price`) |
+| `shift_report_details_quantity` | Факт, количество (подписанные неудалённые смены) |
+| `shift_report_details_summ` | Факт по работам плана — сохранённые суммы строк (база, без надбавок справочника) |
+| `shift_report_details_summ_by_estimate` | Факт по сметной цене |
+| `presented_quantity`, `presented_summ` | Предъявлено в приёмках |
+| `accepted_quantity`, `accepted_summ` | Принято (`documents_signed`) |
+
+`MaterialProgressStats` — `project_material_quantity`,
+`project_material_summ` (сохранённая `project_materials.summ`),
+`shift_report_material_quantity`, `shift_report_material_summ_by_estimate`;
+все `number`, отсутствующие значения суммируются как `0` — так же, как в
+сводке материалов экрана.
+
+`null` сохраняется как в статистике экрана: в итогах — если ни одна строка
+не даёт значения (например, нет работ или приёмок), в строке работы — для
+пустых показателей приёмки. Спецификация без факта выводится с нулевым
+фактом; объект без спецификаций — с `projects: []` и `null` в `stats`.
+Плановый и фактический ФОТ, работы и материалы, статус объекта и статус
+спецификации — разные поля. Объектный итог `payroll_plan` не вычисляется.
+
+Итоги спецификации, объекта и выборки (не строки работ) дополнительно
+содержат ФОТ уровня смены: `shift_report_payroll_base_summ`,
+`shift_report_allowances_percentage_summ`, `shift_report_allowances_fixed_summ`,
+`shift_report_allowances_summ`, `shift_report_payroll_summ` — те же поля и
+правила, что в статистике экрана ([allowances.md](./allowances.md#статистика-и-шаблоны)).
+
+Порядок: объекты по названию и UUID, спецификации по `created_at` и UUID,
+`works` — по `work_id`, `materials` — по `material_id`. Числа — JSON numbers,
+UUID — строки.
+
+Пути конструктора: `objects[i].projects[i].works[i].project_work_quantity`,
+`objects[i].projects[i].materials[i].material_name`,
+`objects[i].stats.shift_report_details_summ`, `total.accepted_summ`,
+`parameters.objects[i].name` и т. д.
+
 ## Проверки
 
 ```bash
 .venv/bin/pytest --noconftest -q tests/test_template_data_schemas.py
 ```
 
-Проверяются все пять типов, полнота вложенных полей, русские метаданные,
+Проверяются все шесть типов, полнота вложенных полей, русские метаданные,
 JSON-сериализация UUID/дат/Decimal, структура реестра, пустые дни и массивы,
 разделение агрегатов, обязательность периода и одного пользователя,
 некорректные UUID/даты/фильтры/нечисловые значения, запрет неизвестных полей.

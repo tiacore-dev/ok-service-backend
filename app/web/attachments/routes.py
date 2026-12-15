@@ -12,10 +12,13 @@ from flask_restx import Model, Namespace, Resource, fields, reqparse
 from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
-from app.adapters.attachments import S3AttachmentStorage, SQLAlchemyAttachmentRepository
+from app.adapters.attachments import (
+    S3AttachmentStorage,
+    SQLAlchemyAttachmentRepository,
+    attachment_response,
+)
 from app.decorators import api_key_or_jwt_required
 from app.domain.attachments import (
-    Attachment,
     AttachmentConflictError,
     AttachmentForbiddenError,
     AttachmentNotFoundError,
@@ -24,7 +27,11 @@ from app.domain.attachments import (
 from app.s3.s3_manager import FileValidationError
 from app.use_cases.attachments import AttachmentActor, AttachmentUseCase, UploadFile
 
-from .contract import attachment_view_model
+from .contract import (
+    attachment_uploader_model,
+    attachment_view_model,
+    shift_report_attachment_view_model,
+)
 
 logger = logging.getLogger("ok_service")
 
@@ -67,6 +74,13 @@ attachment_list_model = Model(
         "attachments": fields.List(fields.Nested(attachment_model)),
     },
 )
+shift_report_attachment_list_model = Model(
+    "ShiftReportAttachmentList",
+    {
+        "msg": fields.String(required=True),
+        "attachments": fields.List(fields.Nested(shift_report_attachment_view_model)),
+    },
+)
 attachment_url_model = Model(
     "AttachmentDownloadUrl",
     {"msg": fields.String(required=True), "url": fields.String(required=True)},
@@ -90,6 +104,12 @@ for namespace in (
         attachment_view_model,
     ):
         namespace.models[model.name] = model
+for model in (
+    attachment_uploader_model,
+    shift_report_attachment_view_model,
+    shift_report_attachment_list_model,
+):
+    shift_report_attachment_ns.models[model.name] = model
 
 upload_parser = reqparse.RequestParser()
 upload_parser.add_argument(
@@ -137,18 +157,6 @@ def _uuid(value: str) -> UUID:
 
 def _use_case() -> AttachmentUseCase:
     return AttachmentUseCase(SQLAlchemyAttachmentRepository(), S3AttachmentStorage())
-
-
-def _response(attachment: Attachment) -> dict[str, object]:
-    return {
-        "attachment_id": str(attachment.attachment_id),
-        "name": attachment.name,
-        "file_size": attachment.file_size,
-        "checksum": attachment.checksum,
-        "meta": attachment.meta,
-        "created_at": attachment.created_at,
-        "created_by": str(attachment.created_by),
-    }
 
 
 def _error(error: Exception):
@@ -216,7 +224,9 @@ def _upload(target_type: str, target_id: str):
         )
         return {
             "msg": "Attachments uploaded successfully",
-            "attachments": [_response(attachment) for attachment in uploaded],
+            "attachments": [
+                attachment_response(attachment, target_type) for attachment in uploaded
+            ],
         }, 200
     except Exception as error:
         if isinstance(
@@ -249,7 +259,10 @@ def _list(target_type: str, target_id: str):
         attachments = _use_case().list(target_type, _uuid(target_id), _actor())
         return {
             "msg": "Attachments found successfully",
-            "attachments": [_response(attachment) for attachment in attachments],
+            "attachments": [
+                attachment_response(attachment, target_type)
+                for attachment in attachments
+            ],
         }, 200
     except Exception as error:
         return _error(error)
@@ -317,7 +330,12 @@ def _delete(target_type: str, target_id: str, attachment_id: str):
         return _error(error)
 
 
-def _register_routes(namespace: Namespace, target_type: str, id_name: str) -> None:
+def _register_routes(
+    namespace: Namespace,
+    target_type: str,
+    id_name: str,
+    list_model: Model = attachment_list_model,
+) -> None:
     collection_path = f"/<string:{id_name}>/attachments"
     item_path = f"/<string:{id_name}>/attachments/<string:attachment_id>"
 
@@ -326,12 +344,12 @@ def _register_routes(namespace: Namespace, target_type: str, id_name: str) -> No
         @api_key_or_jwt_required
         @namespace.expect(upload_parser)
         @namespace.doc(consumes=["multipart/form-data"])
-        @namespace.marshal_with(attachment_list_model)
+        @namespace.marshal_with(list_model)
         def post(self, **kwargs):
             return _upload(target_type, kwargs[id_name])
 
         @api_key_or_jwt_required
-        @namespace.marshal_with(attachment_list_model)
+        @namespace.marshal_with(list_model)
         def get(self, **kwargs):
             return _list(target_type, kwargs[id_name])
 
@@ -350,7 +368,12 @@ def _register_routes(namespace: Namespace, target_type: str, id_name: str) -> No
 
 
 _register_routes(project_attachment_ns, "project", "project_id")
-_register_routes(shift_report_attachment_ns, "shift_report", "shift_report_id")
+_register_routes(
+    shift_report_attachment_ns,
+    "shift_report",
+    "shift_report_id",
+    shift_report_attachment_list_model,
+)
 _register_routes(object_attachment_ns, "object", "object_id")
 _register_routes(place_attachment_ns, "place", "place_id")
 _register_routes(acceptance_attachment_ns, "acceptance", "acceptance_id")

@@ -82,6 +82,7 @@ class WorkFilterPayload(TypedDict, total=False):
     sort_by: str
     measurement_unit: UUID
     shift_report: UUID
+    category: UUID
     sort_order: str
 
 
@@ -283,6 +284,10 @@ class WorkAll(Resource):
         schema = WorkFilterSchema()
         try:
             raw_args = to_plain_dict(request.args, "Request query is required")
+            # Literal "null" selects uncategorized works; the schema only validates UUIDs.
+            category_is_null = raw_args.get("category") == "null"
+            if category_is_null:
+                del raw_args["category"]
             args = cast(WorkFilterPayload, schema.load(raw_args))
             query = WorkListQuery(
                 offset=get_optional_int(args, "offset") or 0,
@@ -292,10 +297,13 @@ class WorkAll(Resource):
                 name=get_optional_str(args, "name"),
                 measurement_unit=get_optional_uuid(args, "measurement_unit"),
                 deleted=get_optional_bool(args, "deleted"),
+                category=get_optional_uuid(args, "category"),
+                category_is_null=category_is_null,
             )
-            works = ListWorksUseCase(repository=_repository()).execute(query)
+            total, works = ListWorksUseCase(repository=_repository()).execute(query)
             return {
                 "msg": "Works found successfully",
+                "total": total,
                 "works": with_shift_availability(
                     get_optional_uuid(args, "shift_report"),
                     works,

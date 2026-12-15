@@ -6,6 +6,7 @@ from .errors import (
     ShiftReportForbiddenError,
     ShiftReportNotFoundError,
     ShiftReportValidationError,
+    ShiftReportWorkPriceConflictError,
     ShiftReportWorkUnavailableError,
 )
 
@@ -18,5 +19,6 @@ __all__ = [
     "ShiftReportForbiddenError",
     "ShiftReportNotFoundError",
     "ShiftReportValidationError",
+    "ShiftReportWorkPriceConflictError",
     "ShiftReportWorkUnavailableError",
 ]

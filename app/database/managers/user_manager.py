@@ -1,6 +1,8 @@
 import logging
 from uuid import UUID, uuid4
 
+from sqlalchemy import text
+
 # Предполагается, что BaseDBManager в другом файле
 from app.database.managers.abstract_manager import BaseDBManager
 from app.database.models import Users
@@ -82,6 +84,21 @@ class UserManager(BaseDBManager):
                     f"Ошибка добавления пользователя: {e}", extra={"login": "database"}
                 )
                 raise
+
+    def sync_main_admin(self, password):
+        """Create the bootstrap admin, or re-hash its password if it differs from `password`."""
+        with self.session_scope() as session:
+            # Serializes concurrent startups (gunicorn workers) until commit.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": "bootstrap:admin"},
+            )
+            admin = session.query(self.model).filter_by(login="admin").first()
+            if admin is None:
+                return UserManager(session).create_main_admin(password=password)
+            if not admin.check_password(password):
+                admin.set_password(password)
+            return admin.user_id
 
     def check_password_db(self, username, password):
         """Проверяем пароль пользователя"""

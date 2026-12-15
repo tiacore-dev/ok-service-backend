@@ -1,5 +1,6 @@
 from flask_restx import Model, fields, reqparse
 
+from app.routes.models.catalog_ref_models import project_material_info_model
 from app.schemas.shift_report_material_schemas import (
     ShiftReportMaterialCreateSchema,
     ShiftReportMaterialEditSchema,
@@ -27,6 +28,11 @@ shift_report_material_model = Model(
         ),
         "shift_report": fields.String(required=True, description="Shift report ID"),
         "project_material": fields.String(required=True, description="Project material ID"),
+        "project_material_info": fields.Nested(
+            project_material_info_model,
+            allow_null=True,
+            description="Specification material row, or null",
+        ),
         "quantity": fields.Float(required=True, description="Quantity of material"),
         "shift_report_detail": fields.String(
             required=False, description="Shift report detail ID (optional)"

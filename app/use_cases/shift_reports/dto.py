@@ -17,6 +17,10 @@ SHORT_SHIFT_EDITOR_ROLES = frozenset({"admin", "manager", "project-leader"})
 SHIFT_REPORT_SIGNER_ROLES = frozenset({"admin", "project-leader", "manager"})
 
 
+# OK-161: same roles as short_shift; a plain user never changes payroll allowances.
+ALLOWANCE_EDITOR_ROLES = SHORT_SHIFT_EDITOR_ROLES
+
+
 @dataclass(frozen=True, slots=True)
 class CreateShiftReportDetailCommand:
     project_work: UUID | None
@@ -44,6 +48,26 @@ class CreateShiftReportCommand:
     comment: str | None = None
     details: list[CreateShiftReportDetailCommand] | None = None
     created_by: UUID | None = None
+    places: tuple[UUID, ...] = ()
+    allowances: tuple[UUID, ...] = ()
+    # Automatic allowances to skip for every created shift.
+    excluded_allowances: tuple[UUID, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class IdempotencyKey:
+    """Client `Idempotency-Key` and who sent it (`user:<id>` or `api_key:<id>`)."""
+
+    principal: str
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
+class ShiftReportIdempotency:
+    """Stored key of one create operation and the fingerprint of its request."""
+
+    key: str
+    request_hash: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +126,11 @@ class UpdateShiftReportCommand:
     start_browser_id: UUID | None = None
     finish_browser_id: UUID | None = None
     modified_browser_id: UUID | None = None
+    # None keeps the saved selection; a tuple replaces it ([] removes all).
+    allowances: tuple[UUID, ...] | None = None
+    # Set for a project leader changing allowances: the write checks, under the
+    # shift lock, that this user leads the source and destination specifications.
+    allowance_project_leader: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,3 +158,31 @@ class UpdateShiftReportDetailCommand:
     project_work: UUID | None = None
     work: UUID | None = None
     quantity: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportShiftMaterialCommand:
+    project_material: UUID
+    quantity: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ImportShiftWorkCommand:
+    project_work: UUID
+    quantity: Decimal
+    materials: tuple[ImportShiftMaterialCommand, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ImportShiftReportCommand:
+    """OK-178: fill an existing shift with works and their actual consumption."""
+
+    shift_report: UUID
+    items: tuple[ImportShiftWorkCommand, ...]
+    created_by: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportedShiftWork:
+    shift_report_detail_id: UUID
+    shift_report_material_ids: tuple[UUID, ...]

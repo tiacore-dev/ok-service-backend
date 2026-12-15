@@ -5,25 +5,83 @@ from uuid import UUID
 
 from flask import current_app, g, request
 from flask_jwt_extended import jwt_required
-from flask_restx import Namespace, Resource
+from flask_restx import Namespace, Resource, fields
 from marshmallow import ValidationError
 
 from app.adapters.notifications import SQLAlchemyNotificationRepository
 from app.adapters.notifications.bulk_repository import BulkNotificationRepository
+from app.adapters.notifications.mailing_repository import (
+    SQLAlchemyMailingJournalRepository,
+)
 from app.adapters.push_subscriptions import SQLAlchemyPushSubscriptionRepository
 from app.database import db_globals
 from app.database.models import Users
 from app.decorators.api_key_or_jwt_required import api_key_or_jwt_required
+from app.domain.notifications import (
+    MailingFilters,
+    NotificationIdempotencyConflictError,
+    NotificationQueryValidationError,
+    NotificationValidationError,
+)
 from app.use_cases.notifications import (
-    CountUnviewedNotificationsUseCase, ListNotificationHistoryUseCase,
+    CountUnviewedNotificationsUseCase,
+    ListNotificationHistoryUseCase,
     MarkNotificationViewedUseCase,
 )
-from app.use_cases.push_subscriptions import ListPushSubscriptions, RevokePushSubscription
-from app.web.notifications.schemas import BulkNotificationSchema, NotificationItemSchema, NotificationListQuerySchema
-from app.domain.notifications import NotificationIdempotencyConflictError, NotificationValidationError
-from app.use_cases.notifications.bulk import BulkForbiddenError, BulkRecipientsError, BulkNotificationUseCase
+from app.use_cases.notifications.bulk import (
+    BulkForbiddenError,
+    BulkNotificationUseCase,
+    BulkRecipientsError,
+)
+from app.use_cases.notifications.mailings import MailingJournalUseCase
+from app.use_cases.push_subscriptions import (
+    ListPushSubscriptions,
+    RevokePushSubscription,
+)
+from app.web.notifications.schemas import (
+    BulkNotificationSchema,
+    MailingItemSchema,
+    MailingListQuerySchema,
+    MailingRecipientItemSchema,
+    NotificationItemSchema,
+    NotificationListQuerySchema,
+)
 
 notification_ns = Namespace("notifications", description="Personal and administrative notifications")
+
+PAGE_PARAMS = {
+    "offset": {"type": "integer", "default": 0, "description": "Non-negative offset"},
+    "limit": {"type": "integer", "default": 50, "description": "1 to 100"},
+}
+mailing_model = notification_ns.model("NotificationMailing", {
+    "mailing_id": fields.String(required=True),
+    "notification_type": fields.String(required=True, example="admin.bulk"),
+    "title": fields.String(required=True),
+    "text": fields.String(required=True),
+    "created_at": fields.Integer(required=True, description="Unix epoch milliseconds UTC"),
+    "author_id": fields.String(description="null if the author was hard-deleted"),
+    "author_name": fields.String(),
+    "total_count": fields.Integer(required=True, description="All recipients of the mailing"),
+    "read_count": fields.Integer(required=True),
+    "unread_count": fields.Integer(required=True),
+})
+mailing_list_model = notification_ns.model("NotificationMailingList", {
+    "items": fields.List(fields.Nested(mailing_model), required=True),
+    "offset": fields.Integer(required=True),
+    "limit": fields.Integer(required=True),
+})
+mailing_recipient_model = notification_ns.model("NotificationMailingRecipient", {
+    "notification_id": fields.String(required=True),
+    "user_id": fields.String(required=True),
+    "user_name": fields.String(required=True),
+    "viewed": fields.Boolean(required=True),
+    "viewed_at": fields.Integer(description="First view, Unix epoch milliseconds UTC"),
+})
+mailing_recipient_list_model = notification_ns.model("NotificationMailingRecipientList", {
+    "items": fields.List(fields.Nested(mailing_recipient_model), required=True),
+    "offset": fields.Integer(required=True),
+    "limit": fields.Integer(required=True),
+})
 
 
 def secured(fn):
@@ -83,6 +141,26 @@ def page() -> PageParams:
     if not isinstance(offset, int) or not isinstance(limit, int):
         raise RuntimeError("Invalid pagination schema result")
     return {"offset": offset, "limit": limit}
+
+
+def mailing_query() -> tuple[MailingFilters, PageParams]:
+    loaded = MailingListQuerySchema().load(request.args.to_dict())
+    if not isinstance(loaded, dict):
+        raise TypeError("Invalid mailing query schema result")
+    offset, limit = loaded.get("offset"), loaded.get("limit")
+    search, recipient_id = loaded.get("search"), loaded.get("recipient_id")
+    date_from, date_to = loaded.get("date_from"), loaded.get("date_to")
+    if (not isinstance(offset, int) or not isinstance(limit, int)
+            or (search is not None and not isinstance(search, str))
+            or (recipient_id is not None and not isinstance(recipient_id, UUID))
+            or (date_from is not None and not isinstance(date_from, int))
+            or (date_to is not None and not isinstance(date_to, int))):
+        raise TypeError("Invalid mailing query schema result")
+    return MailingFilters(search, recipient_id, date_from, date_to), {"offset": offset, "limit": limit}
+
+
+def mailing_journal() -> MailingJournalUseCase:
+    return MailingJournalUseCase(SQLAlchemyMailingJournalRepository())
 
 
 def admin_target(user_id):
@@ -185,6 +263,7 @@ class AdminBulk(Resource):
                 data["link"], data["idempotency_key"]
             )
             return {"notification_id": str(result.notification_id),
+                    "mailing_id": str(repository.mailing_id) if repository.mailing_id else None,
                     "recipient_count": len(data["recipient_user_ids"]),
                     "created_at": result.created_at, "replayed": repository.was_replay}, (200 if repository.was_replay else 201)
         except ValidationError as error:
@@ -208,3 +287,58 @@ class AdminDevices(Resource):
     def get(self, user_id):
         error = admin_target(user_id)
         return error if error else list_devices(user_id)
+
+
+@notification_ns.route("/admin/mailings")
+class AdminMailings(Resource):
+    @notification_ns.doc(params={
+        **PAGE_PARAMS,
+        "search": "Case-insensitive substring of title or text (blank is ignored)",
+        "recipient_id": "Only mailings sent to this user UUID; counters stay global",
+        "date_from": "Inclusive lower bound of created_at, Unix epoch ms",
+        "date_to": "Inclusive upper bound of created_at, Unix epoch ms",
+    })
+    @notification_ns.response(200, "Success", mailing_list_model)
+    @secured
+    def get(self):
+        if g.jwt_current_user.get("role") != "admin":
+            return {"msg": "Forbidden"}, 403
+        try:
+            filters, params = mailing_query()
+            items = mailing_journal().list(filters, **params)
+        except ValidationError as error:
+            return {"error": error.messages}, 400
+        except NotificationQueryValidationError as error:
+            return {"msg": str(error)}, 400
+        return {"items": MailingItemSchema(many=True).dump(items), **params}, 200
+
+
+@notification_ns.route("/admin/mailings/<uuid:mailing_id>")
+class AdminMailing(Resource):
+    @notification_ns.response(200, "Success", mailing_model)
+    @secured
+    def get(self, mailing_id):
+        if g.jwt_current_user.get("role") != "admin":
+            return {"msg": "Forbidden"}, 403
+        item = mailing_journal().get(mailing_id)
+        if item is None:
+            return {"msg": "Mailing not found"}, 404
+        return MailingItemSchema().dump(item), 200
+
+
+@notification_ns.route("/admin/mailings/<uuid:mailing_id>/recipients")
+class AdminMailingRecipients(Resource):
+    @notification_ns.doc(params=PAGE_PARAMS)
+    @notification_ns.response(200, "Success", mailing_recipient_list_model)
+    @secured
+    def get(self, mailing_id):
+        if g.jwt_current_user.get("role") != "admin":
+            return {"msg": "Forbidden"}, 403
+        try:
+            params = page()
+            items = mailing_journal().recipients(mailing_id, **params)
+        except ValidationError as error:
+            return {"error": error.messages}, 400
+        if items is None:
+            return {"msg": "Mailing not found"}, 404
+        return {"items": MailingRecipientItemSchema(many=True).dump(items), **params}, 200

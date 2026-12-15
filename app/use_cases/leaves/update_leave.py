@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from time import time
 from typing import Callable
 
 from app.domain.leaves import Leave, LeaveConflictError, LeaveNotFoundError
 
+from ..time_utils import utc_epoch_milliseconds
 from .dto import UpdateLeaveCommand
 from .ports import LeaveRepository
 
@@ -13,7 +13,7 @@ from .ports import LeaveRepository
 @dataclass(slots=True)
 class UpdateLeaveUseCase:
     repository: LeaveRepository
-    clock: Callable[[], int] = field(default=lambda: int(time()), repr=False)
+    clock: Callable[[], int] = field(default=utc_epoch_milliseconds, repr=False)
 
     def execute(self, command: UpdateLeaveCommand) -> Leave:
         existing = self.repository.get_leave(command.leave_id)

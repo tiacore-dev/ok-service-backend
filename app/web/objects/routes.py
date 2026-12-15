@@ -12,18 +12,18 @@ from flask_restx import Namespace, Resource
 from marshmallow import ValidationError
 from sqlalchemy.exc import IntegrityError
 
+from app.adapters.attachments import list_attachment_view_data
 from app.adapters.objects import (
     SQLAlchemyObjectRepository,
     object_entity_to_response,
 )
-from app.adapters.statistics import RedisProjectMaterialStatistics
-from app.adapters.attachments import list_attachment_view_data
 from app.adapters.places import SQLAlchemyPlaceRepository, place_entity_to_response
+from app.adapters.statistics import RedisProjectMaterialStatistics
 from app.decorators import api_key_or_jwt_required
 from app.domain.objects import (
-    ObjectStatus,
     ObjectForbiddenError,
     ObjectNotFoundError,
+    ObjectStatus,
     ObjectValidationError,
 )
 from app.schemas.object_schemas import (
@@ -34,56 +34,57 @@ from app.schemas.object_schemas import (
 from app.use_cases.objects import (
     CreateObjectCommand,
     CreateObjectUseCase,
-    GetObjectUseCase,
-    GetObjectStatsUseCase,
     GetAllObjectsStatsUseCase,
     GetObjectStatsDetailsUseCase,
-    ObjectStatsListQuery,
+    GetObjectStatsUseCase,
+    GetObjectUseCase,
     HardDeleteObjectUseCase,
     ListObjectsUseCase,
     ObjectActor,
     ObjectListQuery,
+    ObjectStatsListQuery,
     SoftDeleteObjectUseCase,
     UpdateObjectCommand,
     UpdateObjectUseCase,
 )
 from app.use_cases.places import ListPlacesForObjectUseCase
-from app.web.attachments.contract import attachment_view_model
 from app.web._typing import (
     get_optional_bool,
     get_optional_float,
     get_optional_int,
     get_optional_str,
     get_optional_uuid,
+    get_optional_uuid_list,
     get_required_uuid,
     to_plain_dict,
 )
+from app.web.attachments.contract import attachment_view_model
 
 from .models import (
+    material_stats_item_model,
+    material_stats_summary_model,
     object_all_response,
     object_create_model,
     object_edit_model,
     object_filter_parser,
     object_model,
     object_msg_model,
-    object_response,
-    object_view_model,
-    object_status_item_model,
-    object_statuses_response,
-    object_stats_response,
-    object_stats_details_response,
-    object_stats_collection_response,
-    object_stats_payload,
-    object_stats_details_payload,
-    object_project_stats_model,
     object_project_stats_details_model,
-    work_stats_summary_model,
-    work_stats_item_model,
-    material_stats_summary_model,
-    material_stats_item_model,
+    object_project_stats_model,
+    object_response,
     object_stats_collection_item,
     object_stats_collection_payload,
+    object_stats_collection_response,
+    object_stats_details_payload,
+    object_stats_details_response,
+    object_stats_payload,
+    object_stats_response,
+    object_status_item_model,
+    object_statuses_response,
+    object_view_model,
     stats_collection_filter_parser,
+    work_stats_item_model,
+    work_stats_summary_model,
 )
 
 logger = logging.getLogger("ok_service")
@@ -101,7 +102,9 @@ object_ns.models[object_status_item_model.name] = object_status_item_model
 object_ns.models[object_statuses_response.name] = object_statuses_response
 object_ns.models[object_stats_response.name] = object_stats_response
 object_ns.models[object_stats_details_response.name] = object_stats_details_response
-object_ns.models[object_stats_collection_response.name] = object_stats_collection_response
+object_ns.models[object_stats_collection_response.name] = (
+    object_stats_collection_response
+)
 for model in (
     object_stats_payload,
     object_stats_details_payload,
@@ -158,7 +161,9 @@ class AllObjectsStats(Resource):
         try:
             data = stats_collection_filter_parser.parse_args()
             if data.offset < 0 or data.limit < 1:
-                raise ValueError("offset must be non-negative and limit must be positive")
+                raise ValueError(
+                    "offset must be non-negative and limit must be positive"
+                )
             stats = GetAllObjectsStatsUseCase(repository=_repository()).execute(
                 ObjectStatsListQuery(
                     offset=data.offset, limit=data.limit, search=data.search
@@ -514,6 +519,13 @@ class ObjectAll(Resource):
                 order_number=get_optional_str(data, "order_number"),
                 created_by=get_optional_uuid(data, "created_by"),
                 created_at=get_optional_int(data, "created_at"),
+                project_leader_ids=tuple(
+                    get_optional_uuid_list(
+                        {"ids": request.args.getlist("project_leader_ids")}, "ids"
+                    )
+                    or []
+                )
+                or None,
             )
             if actor.role == "user":
                 query = ObjectListQuery(
@@ -532,6 +544,7 @@ class ObjectAll(Resource):
                     order_number=query.order_number,
                     created_by=query.created_by,
                     created_at=query.created_at,
+                    project_leader_ids=query.project_leader_ids,
                 )
             objects = ListObjectsUseCase(repository=_repository()).execute(query, actor)
             return {

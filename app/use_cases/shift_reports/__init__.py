@@ -6,6 +6,10 @@ from .dto import (
     CreateShiftReportCommand,
     CreateShiftReportDetailCommand,
     CreateShiftReportDetailPayload,
+    ImportedShiftWork,
+    ImportShiftMaterialCommand,
+    ImportShiftReportCommand,
+    ImportShiftWorkCommand,
     ShiftReportActor,
     ShiftReportTimeCommand,
     ShiftReportListQuery,
@@ -14,6 +18,7 @@ from .dto import (
 )
 from .get_shift_report import GetShiftReportUseCase
 from .get_shift_report_detail import GetShiftReportDetailUseCase
+from .import_shift_report_works import ImportShiftReportWorksUseCase
 from .list_shift_report_details import ListShiftReportDetailsUseCase
 from .list_shift_reports import ListShiftReportsUseCase
 from .ports import ShiftReportRepository, ShiftWorkAvailabilityReader
@@ -34,6 +39,11 @@ __all__ = [
     "GetShiftReportDetailUseCase",
     "GetShiftReportUseCase",
     "GetShiftWorkAvailabilityUseCase",
+    "ImportedShiftWork",
+    "ImportShiftMaterialCommand",
+    "ImportShiftReportCommand",
+    "ImportShiftReportWorksUseCase",
+    "ImportShiftWorkCommand",
     "ListShiftReportDetailsUseCase",
     "ListShiftReportsUseCase",
     "ShiftReportActor",

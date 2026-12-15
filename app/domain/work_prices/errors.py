@@ -12,3 +12,7 @@ class WorkPriceValidationError(WorkPriceError):
 
 class WorkPriceNotFoundError(WorkPriceError):
     """Raised when a work price entity cannot be found."""
+
+
+class WorkPriceConflictError(WorkPriceError):
+    """Raised when a write would add an active duplicate for a (work, grade)."""

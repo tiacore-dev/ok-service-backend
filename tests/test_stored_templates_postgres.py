@@ -26,6 +26,35 @@ from app.use_cases.templates.manage_templates import TemplateUseCase
 from tests.test_stored_templates import FakeS3Manager, office_file
 
 
+def progress_migration():
+    path = (
+        Path(__file__).parents[1]
+        / "alembic/versions/20261211120000_template_type_work_progress.py"
+    )
+    spec = spec_from_file_location("template_progress_pg_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_progress_migration(engine, direction):
+    # A plain connection: the migration needs an autocommit block for ADD VALUE.
+    with (
+        engine.connect() as connection,
+        Operations.context(MigrationContext.configure(connection)),
+    ):
+        getattr(progress_migration(), direction)()
+        connection.commit()
+
+
+def enum_values(engine):
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT unnest(enum_range(NULL::template_types))::text")
+        ).scalars().all()
+
+
 @pytest.fixture
 def postgres(monkeypatch):
     url = os.getenv("TEST_DATABASE_URL")
@@ -55,6 +84,7 @@ def postgres(monkeypatch):
         ):
             migration.upgrade()
             codes_migration.upgrade()
+        run_progress_migration(isolated, "upgrade")
         with monkeypatch.context() as patch:
             patch.setattr(db_globals, "Session", sessionmaker(bind=isolated))
             yield SQLAlchemyTemplateRepository(), isolated, migration, codes_migration
@@ -105,6 +135,7 @@ def test_postgres_migration_crud_defaults_and_downgrade(postgres):
     repository.delete(item.id)
     with pytest.raises(TemplateNotFoundError):
         repository.get(item.id)
+    run_progress_migration(engine, "downgrade")
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             codes_migration.downgrade()
@@ -155,9 +186,10 @@ def test_postgres_concurrent_file_replacement(postgres):
 
 def test_type_code_migration_preserves_rows_and_default_constraint(postgres):
     repository, engine, _, codes_migration = postgres
+    # The codes migration renames only the five historical values.
     items = [
         replace(template(is_default=True), template_type=value)
-        for value in TemplateTypes
+        for value in list(TemplateTypes)[:5]
     ]
     for item in items:
         repository.create(item)
@@ -180,3 +212,37 @@ def test_type_code_migration_preserves_rows_and_default_constraint(postgres):
         assert repository.get(item.id) == item
     with pytest.raises(TemplateConflictError):
         repository.create(template(is_default=True))
+
+
+def test_work_progress_migration_keeps_rows_and_guards_downgrade(postgres):
+    repository, engine, _, _ = postgres
+    old = [
+        replace(template(is_default=True), template_type=value)
+        for value in list(TemplateTypes)[:5]
+    ]
+    for item in old:
+        repository.create(item)
+    assert enum_values(engine)[-1] == "work_progress"
+    progress = replace(
+        template(is_default=True), template_type=TemplateTypes.WORK_PROGRESS
+    )
+    repository.create(progress)
+    with pytest.raises(TemplateConflictError):
+        repository.create(
+            replace(template(is_default=True), template_type=TemplateTypes.WORK_PROGRESS)
+        )
+    assert repository.get_default(TemplateTypes.WORK_PROGRESS) == progress
+    # Upgrade is idempotent on an already extended type.
+    run_progress_migration(engine, "upgrade")
+    with pytest.raises(RuntimeError, match="1 template\\(s\\) of type work_progress"):
+        run_progress_migration(engine, "downgrade")
+    assert repository.get(progress.id) == progress
+    repository.delete(progress.id)
+    run_progress_migration(engine, "downgrade")
+    assert enum_values(engine) == [value.value for value in list(TemplateTypes)[:5]]
+    for item in old:
+        assert repository.get(item.id) == item
+    with pytest.raises(TemplateConflictError):
+        repository.create(template(is_default=True))
+    run_progress_migration(engine, "upgrade")
+    assert enum_values(engine)[-1] == "work_progress"

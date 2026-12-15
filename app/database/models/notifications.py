@@ -20,6 +20,29 @@ from app.database.db_setup import Base
 from app.database.time_utils import utc_epoch_milliseconds
 
 
+class NotificationMailings(Base):
+    """One manual administrative broadcast; read counters are derived from recipients."""
+
+    __tablename__ = "notification_mailings"
+
+    mailing_id = Column(
+        UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False
+    )
+    notification_type = Column(String(100), nullable=False)
+    title = Column(String(255), nullable=False)
+    text = Column(Text, nullable=False)
+    created_by = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_notification_mailings_created_at_id", "created_at", "mailing_id"),
+    )
+
+
 class Notifications(Base):
     """Shared notification content and its originating event or broadcast."""
 
@@ -46,6 +69,11 @@ class Notifications(Base):
         nullable=True,
     )
     idempotency_key = Column(String(255), nullable=True)
+    mailing_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("notification_mailings.mailing_id"),
+        nullable=True,
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -58,6 +86,11 @@ class Notifications(Base):
         ),
         UniqueConstraint("idempotency_key", name="uq_notifications_idempotency_key"),
         Index("ix_notifications_created_at_id", "created_at", "notification_id"),
+        Index(
+            "ix_notifications_mailing_id",
+            "mailing_id",
+            postgresql_where=sql_text("mailing_id IS NOT NULL"),
+        ),
     )
 
 

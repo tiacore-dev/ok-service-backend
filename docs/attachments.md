@@ -49,6 +49,31 @@ download bytes, call the attachment `/download` endpoint.
 
 `GET /acceptances/{acceptance_id}/view` также включает массив `attachments`.
 
+### Автор и время загрузки (вложения смены)
+
+Для вложений сменного отчёта (`GET/POST /shift_reports/{shift_report_id}/attachments`
+и `attachments` в `GET /shift_reports/{shift_report_id}/view`) `created_by` — объект
+загрузившего пользователя в формате `ShiftReportUser`:
+
+```json
+{
+  "attachment_id": "0b6f…",
+  "name": "act.pdf",
+  "file_size": 18234,
+  "checksum": "9f86…",
+  "meta": {"content_type": "application/pdf", "extension": "pdf"},
+  "created_at": 1765100000000,
+  "created_by": {"id": "5c1e…", "login": "ivanov", "name": "Иван Иванов"}
+}
+```
+
+`created_at` — Unix timestamp в миллисекундах (UTC). Если пользователь недоступен,
+`login` и `name` равны `null`, `id` сохраняется; вложение остаётся в выдаче и доступно
+для скачивания. Загрузившие пользователи читаются одним запросом вместе со списком.
+
+Для проектов, объектов, мест, приёмок и вложений комментариев `created_by` по-прежнему
+строка с UUID.
+
 ## Права
 
 - Вложения проекта: `admin` и `manager` — любой проект; `project-leader` — только

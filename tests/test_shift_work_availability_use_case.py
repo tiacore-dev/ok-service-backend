@@ -69,7 +69,7 @@ class _Repository:
         self.created_reports.append(command)
         return object()
 
-    def create_shift_reports(self, commands):
+    def create_shift_reports(self, commands, idempotency=None):
         self.created_reports.extend(commands)
         return [object() for _ in commands]
 

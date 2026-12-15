@@ -17,7 +17,9 @@ class SQLAlchemyWorkPriceRepository(WorkPriceRepository):
     manager: WorkPricesManager = field(default_factory=WorkPricesManager)
 
     def create_work_price(self, work_price: WorkPrice) -> WorkPrice:
-        created = self.manager.add(**work_price_entity_to_create_payload(work_price))
+        created = self.manager.add_unique(
+            **work_price_entity_to_create_payload(work_price)
+        )
         record = normalize_result(created)
         if record is None:
             raise ValueError("Work price creation did not return a record")
@@ -33,8 +35,8 @@ class SQLAlchemyWorkPriceRepository(WorkPriceRepository):
         return normalize_result(self.manager.get_by_id(work_price_id))
 
     def update_work_price(self, work_price: WorkPrice) -> WorkPrice | None:
-        updated = self.manager.update(
-            record_id=work_price.work_price_id,
+        updated = self.manager.update_unique(
+            work_price.work_price_id,
             work=work_price.work,
             category=work_price.category,
             price=work_price.price,

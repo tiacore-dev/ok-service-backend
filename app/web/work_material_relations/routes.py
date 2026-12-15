@@ -15,11 +15,16 @@ from app.adapters.work_material_relations import (
     SQLAlchemyWorkMaterialRelationRepository,
     work_material_relation_entity_to_response,
 )
-from app.decorators import admin_required, api_key_or_jwt_required
+from app.decorators import (
+    admin_or_manager_required,
+    admin_required,
+    api_key_or_jwt_required,
+)
 from app.domain.work_material_relations import (
     WorkMaterialRelationNotFoundError,
     WorkMaterialRelationValidationError,
 )
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.work_material_relation_models import (
     work_material_relation_all_response,
     work_material_relation_create_model,
@@ -53,6 +58,7 @@ from app.web._typing import (
     optional_uuid,
     to_plain_dict,
 )
+from app.web.utils.catalog_refs import with_catalog_refs
 
 logger = logging.getLogger("ok_service")
 
@@ -60,6 +66,7 @@ work_material_relation_ns = Namespace(
     "work_material_relations",
     description="Work material relations management operations",
 )
+register_catalog_ref_models(work_material_relation_ns)
 
 work_material_relation_ns.models[work_material_relation_create_model.name] = (
     work_material_relation_create_model
@@ -151,7 +158,10 @@ def _map_error(error: Exception):
 @work_material_relation_ns.route("/add")
 class WorkMaterialRelationAdd(Resource):
     @api_key_or_jwt_required
-    @admin_required
+    @admin_or_manager_required
+    @work_material_relation_ns.doc(
+        description="Catalog work-material link. Roles: admin, manager; others 403."
+    )
     @work_material_relation_ns.expect(work_material_relation_create_model, validate=False)
     @work_material_relation_ns.marshal_with(work_material_relation_msg_model)
     def post(self):
@@ -206,9 +216,11 @@ class WorkMaterialRelationView(Resource):
             )
             return {
                 "msg": "Work material relation found successfully",
-                "work_material_relation": work_material_relation_entity_to_response(
-                    relation
-                ),
+                "work_material_relation": with_catalog_refs(
+                    [work_material_relation_entity_to_response(relation)],
+                    work="work",
+                    material="material",
+                )[0],
             }, 200
         except Exception as error:
             logger.error(
@@ -317,10 +329,14 @@ class WorkMaterialRelationAll(Resource):
             )
             return {
                 "msg": "Work material relations found successfully",
-                "work_material_relations": [
-                    work_material_relation_entity_to_response(item)
-                    for item in relations
-                ],
+                "work_material_relations": with_catalog_refs(
+                    [
+                        work_material_relation_entity_to_response(item)
+                        for item in relations
+                    ],
+                    work="work",
+                    material="material",
+                ),
             }, 200
         except Exception as error:
             logger.error(

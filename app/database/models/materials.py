@@ -25,6 +25,12 @@ class Materials(Base):
         server_default=text("CAST(EXTRACT(EPOCH FROM NOW()) * 1000 AS BIGINT)"),
     )
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=True)
+    category_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("material_categories.material_category_id"),
+        nullable=True,
+        index=True,
+    )
     deleted = Column(Boolean, nullable=False, default=False)
     material_creator = relationship(
         "Users", back_populates="created_materials", foreign_keys=[created_by]
@@ -52,4 +58,5 @@ class Materials(Base):
             "created_at": self.created_at,
             "created_by": str(self.created_by),
             "deleted": self.deleted,
+            "category_id": str(self.category_id) if self.category_id is not None else None,
         }

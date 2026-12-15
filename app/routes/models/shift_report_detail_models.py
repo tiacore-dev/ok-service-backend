@@ -1,6 +1,7 @@
 # Models for shift report details namespace
 from flask_restx import Model, fields, reqparse
 
+from app.routes.models.catalog_ref_models import work_info_model
 from app.schemas.shift_report_detail_schemas import (
     ShiftReportDetailsCreateSchema,
     ShiftReportDetailsEditSchema,
@@ -55,6 +56,9 @@ shift_report_details_model = Model(
         ),
         "project_work": fields.Nested(project_work_brief_model, required=False),
         "work": fields.String(required=True, description="Work details"),
+        "work_info": fields.Nested(
+            work_info_model, allow_null=True, description="Current catalog work, or null"
+        ),
         "quantity": fields.Float(required=True, description="Quantity of work"),
         "created_at": fields.Integer(
             required=True, description="Unix epoch milliseconds: detail creation time"

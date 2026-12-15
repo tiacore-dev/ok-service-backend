@@ -63,6 +63,7 @@ class ObjectListQuery:
     order_number: str | None = None
     created_by: UUID | None = None
     created_at: int | None = None
+    project_leader_ids: tuple[UUID, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

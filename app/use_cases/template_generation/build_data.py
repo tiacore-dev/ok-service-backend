@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.domain.allowances import shift_allowance_sums
 from app.domain.template_generation.period import validate_report_period_end
 from app.domain.templates import TemplateTypes
 
@@ -56,6 +57,16 @@ def printable_shift(
         ),
         ZERO,
     )
+    result["allowances"] = source.allowances
+    percentage, fixed = shift_allowance_sums(
+        ((row["type"], row["amount"]) for row in source.allowances), bool(rows)
+    )
+    result["shift_report_allowances_percentage_sum"] = percentage
+    result["shift_report_allowances_fixed_sum"] = fixed
+    result["shift_report_allowances_sum"] = percentage + fixed
+    result["shift_report_payroll_sum"] = (
+        result["shift_report_details_sum"] + percentage + fixed
+    )
     if details:
         result["shift_report_details"] = rows
     if materials:
@@ -90,6 +101,18 @@ class BuildDocumentData:
                     reports[0], details=True, materials=True
                 )
             }
+        elif kind == TemplateTypes.WORK_PROGRESS:
+            # No period: the Work Progress statistics are cumulative.
+            # Resolve ids first so unknown ones fail before the heavy selection.
+            printed_parameters = {
+                "search": parameters.search or None,
+                "objects": self.repository.objects(parameters.objects),
+                "projects": self.repository.projects(parameters.projects),
+            }
+            data = dict(
+                self.repository.work_progress(parameters),
+                parameters=printed_parameters,
+            )
         else:
             if parameters.date_from is None or parameters.date_to is None:
                 raise ValueError("Для отчёта требуется период date_from/date_to")
@@ -120,11 +143,12 @@ class BuildDocumentData:
         reports = self.repository.shifts(parameters, start, end)
         leaves = self.repository.leaves(parameters.user, start, end)
         by_day: dict[date, list[dict[str, Any]]] = {}
-        total = ZERO
+        total = payroll = ZERO
         for report in reports:
             row = printable_shift(report, details=True)
             by_day.setdefault(day_of(row["date"]), []).append(row)
             total += row["shift_report_details_summ_by_estimate"]
+            payroll += row["shift_report_payroll_sum"]
         days = []
         current, last = parameters.date_from, parameters.date_to
         assert current is not None and last is not None
@@ -152,6 +176,7 @@ class BuildDocumentData:
             "user": user,
             "data": days,
             "total_summ": total,
+            "total_payroll_sum": payroll,
         }
 
     def _objects(

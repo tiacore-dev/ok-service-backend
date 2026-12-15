@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
@@ -9,6 +10,9 @@ from app.domain.shift_reports import ShiftReport, ShiftReportDetail
 from .dto import (
     CreateShiftReportCommand,
     CreateShiftReportDetailPayload,
+    ImportedShiftWork,
+    ImportShiftReportCommand,
+    ShiftReportIdempotency,
     UpdateShiftReportCommand,
     UpdateShiftReportDetailCommand,
 )
@@ -38,7 +42,32 @@ class ShiftWorkAvailabilityReader(Protocol):
         ...
 
 
-class ShiftReportRepository(ShiftWorkAvailabilityReader, Protocol):
+class ShiftReportBulkRepository(ShiftWorkAvailabilityReader, Protocol):
+    def create_shift_reports(
+        self,
+        commands: list[CreateShiftReportCommand],
+        idempotency: ShiftReportIdempotency | None = None,
+    ) -> list[UUID]:
+        """Create every report with its details and places atomically.
+
+        With `idempotency`, a key already stored for the same request returns the
+        stored ids and writes nothing; for another request it raises a conflict.
+        """
+        ...
+
+    def find_created_shift_reports(
+        self, idempotency: ShiftReportIdempotency
+    ) -> list[UUID] | None:
+        """Ids of a completed keyed operation, `None` if the key is unused.
+
+        Raises a conflict if the key was used for a different request.
+        """
+        ...
+
+    def get_project_ids_by_leader(self, user_id: UUID) -> list[UUID]: ...
+
+
+class ShiftReportRepository(ShiftReportBulkRepository, Protocol):
     def create_shift_report(self, command: CreateShiftReportCommand) -> ShiftReport: ...
 
     def get_shift_report(self, shift_report_id: UUID) -> ShiftReport | None: ...
@@ -55,8 +84,6 @@ class ShiftReportRepository(ShiftWorkAvailabilityReader, Protocol):
 
     def list_shift_reports(self, **filters) -> tuple[int, list[ShiftReport]]: ...
 
-    def get_project_ids_by_leader(self, user_id: UUID) -> list[UUID]: ...
-
     def get_total_sum_by_shift_report(
         self, shift_report_id: UUID, *, include_unsigned: bool = False
     ) -> int | float: ...
@@ -66,6 +93,14 @@ class ShiftReportRepository(ShiftWorkAvailabilityReader, Protocol):
     ) -> int | float: ...
 
     def get_project_stats(self, project_id: UUID) -> dict: ...
+
+    def get_shift_allowances(
+        self, shift_report_ids: Collection[UUID]
+    ) -> dict[UUID, list[dict]]: ...
+
+    def get_allowance_sums(
+        self, shift_report_ids: Collection[UUID]
+    ) -> dict[UUID, dict[str, Decimal]]: ...
 
     def create_shift_report_detail(
         self, command: CreateShiftReportDetailPayload
@@ -83,10 +118,26 @@ class ShiftReportRepository(ShiftWorkAvailabilityReader, Protocol):
 
     def list_shift_report_details(self, **filters) -> list[ShiftReportDetail]: ...
 
+    def import_shift_report_works(
+        self,
+        command: ImportShiftReportCommand,
+        idempotency: ShiftReportIdempotency | None,
+        *,
+        allow_signed: bool,
+        project_leader: UUID | None = None,
+    ) -> list[ImportedShiftWork]:
+        """Add every work with its consumption in one transaction (OK-178).
 
-class ShiftReportBulkRepository(ShiftWorkAvailabilityReader, Protocol):
-    def create_shift_reports(
-        self, commands: list[CreateShiftReportCommand]
-    ) -> list[ShiftReport]:
-        """Create every report and its details atomically, or roll back all writes."""
+        With `project_leader`, the shift specification must be led by that user,
+        checked under the shift and project locks, so it cannot go stale.
+
+        With `idempotency`, a key already stored for the same request returns the
+        stored ids and writes nothing; for another request it raises a conflict.
+        """
+        ...
+
+    def find_imported_shift_report_works(
+        self, idempotency: ShiftReportIdempotency, command: ImportShiftReportCommand
+    ) -> list[ImportedShiftWork] | None:
+        """Result of a completed keyed import, `None` if the key is unused."""
         ...

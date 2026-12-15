@@ -23,6 +23,7 @@ from app.domain.project_materials import (
     ProjectMaterialNotFoundError,
     ProjectMaterialValidationError,
 )
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.project_material_models import (
     project_material_all_response,
     project_material_create_model,
@@ -58,12 +59,14 @@ from app.web._typing import (
     has_field,
     to_plain_dict,
 )
+from app.web.utils.catalog_refs import with_catalog_refs
 
 logger = logging.getLogger("ok_service")
 
 project_material_ns = Namespace(
     "project_materials", description="Project materials management operations"
 )
+register_catalog_ref_models(project_material_ns)
 
 project_material_ns.models[project_material_create_model.name] = (
     project_material_create_model
@@ -174,6 +177,11 @@ def _map_error(error: Exception):
 @project_material_ns.route("/add")
 class ProjectMaterialAdd(Resource):
     @api_key_or_jwt_required
+    @project_material_ns.doc(
+        description="Optional `project_work`: ID of a project work of the same "
+        "specification (`project`), or null for no link.",
+        responses={400: "Unknown project work or one of another specification"},
+    )
     @project_material_ns.expect(project_material_create_model)
     @project_material_ns.marshal_with(project_material_msg_model)
     def post(self):
@@ -229,7 +237,11 @@ class ProjectMaterialView(Resource):
             )
             return {
                 "msg": "Project material found successfully",
-                "project_material": project_material_entity_to_response(record),
+                "project_material": with_catalog_refs(
+                    [project_material_entity_to_response(record)],
+                    material="material",
+                    project_work="project_work",
+                )[0],
             }, 200
         except Exception as error:
             logger.error(
@@ -272,6 +284,11 @@ class ProjectMaterialHardDelete(Resource):
 @project_material_ns.route("/<string:project_material_id>/edit")
 class ProjectMaterialEdit(Resource):
     @api_key_or_jwt_required
+    @project_material_ns.doc(
+        description="PATCH. `project_work` omitted: link kept; a project work ID "
+        "of the same specification: link set or replaced; null: link removed.",
+        responses={400: "Unknown project work or one of another specification"},
+    )
     @project_material_ns.expect(project_material_edit_model, validate=False)
     @project_material_ns.marshal_with(project_material_msg_model)
     def patch(self, project_material_id):
@@ -351,9 +368,11 @@ class ProjectMaterialAll(Resource):
             )
             return {
                 "msg": "Project materials found successfully",
-                "project_materials": [
-                    project_material_entity_to_response(item) for item in records
-                ],
+                "project_materials": with_catalog_refs(
+                    [project_material_entity_to_response(item) for item in records],
+                    material="material",
+                    project_work="project_work",
+                ),
             }, 200
         except Exception as error:
             logger.error(

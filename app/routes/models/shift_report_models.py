@@ -8,7 +8,7 @@ from app.schemas.shift_report_schemas import (
     ShiftReportEditSchema,
 )
 from app.utils.helpers import generate_swagger_model
-from app.web.attachments.contract import attachment_view_model
+from app.web.attachments.contract import shift_report_attachment_view_model
 
 # 1. Создаем модель `ShiftReportDetail`
 shift_report_detail_model = generate_swagger_model(
@@ -28,6 +28,40 @@ shift_report_bulk_create_model = generate_swagger_model(
 shift_report_bulk_create_model["user_ids"] = fields.List(
     fields.String(), required=True, min_items=1
 )
+for _model in (shift_report_create_model, shift_report_bulk_create_model):
+    _model["places"] = fields.List(
+        fields.String(format="uuid"),
+        required=False,
+        description=(
+            "Place UUIDs linked to the project and not deleted; the same set is "
+            "assigned to every created shift. Duplicates are ignored, "
+            "omitted or [] means no places."
+        ),
+    )
+    _model["allowances"] = fields.List(
+        fields.String(format="uuid"),
+        required=False,
+        description=(
+            "OK-161: active allowances available for the project; the same set is "
+            "applied to every created shift. Duplicates are ignored. Cannot be "
+            "combined with night_shift or extreme_conditions. OK-162: allowances "
+            "assigned to each employee for the shift date are added automatically "
+            "(once per allowance); omitted or [] does not disable them, use "
+            "excluded_allowances. Roles: admin, manager; project-leader only on "
+            "specifications they lead (403 otherwise)."
+        ),
+    )
+    _model["excluded_allowances"] = fields.List(
+        fields.String(format="uuid"),
+        required=False,
+        description=(
+            "Automatic (employee period) allowances not to apply to the created "
+            "shifts; the same set for every shift. Ids that would not be applied "
+            "anyway are ignored. Must not overlap allowances (400). Omitted or [] "
+            "keeps the automatic selection. Roles: admin, manager; project-leader "
+            "only on specifications they lead (403 otherwise)."
+        ),
+    )
 shift_report_bulk_msg_model = Model(
     "ShiftReportBulkMessage",
     {
@@ -37,6 +71,54 @@ shift_report_bulk_msg_model = Model(
 )
 shift_report_edit_model = generate_swagger_model(
     ShiftReportEditSchema(), "ShiftReportEdit"
+)
+shift_report_edit_model["allowances"] = fields.List(
+    fields.String(format="uuid"),
+    required=False,
+    description=(
+        "OK-161: omitted keeps the saved allowances; a list replaces the selection "
+        "([] removes all). Allowances kept from the saved selection keep their "
+        "saved snapshot; added ones are validated and snapshotted from the catalog. "
+        "New snapshots get their amount from the current base; work lines are "
+        "not repriced (only legacy night_shift/extreme_conditions changes do). "
+        "Roles: admin, manager; project-leader only on a shift of a specification "
+        "they lead (and on the target one when moving), 403 otherwise; user 403."
+    ),
+)
+
+allowance_unavailable_error_model = Model(
+    "AllowanceUnavailableError",
+    {
+        "msg": fields.String(required=True),
+        "code": fields.String(required=True, example="ALLOWANCE_UNAVAILABLE"),
+        "allowance_ids": fields.List(fields.String(format="uuid"), required=True),
+    },
+)
+
+shift_report_allowance_model = Model(
+    "ShiftReportAllowance",
+    {
+        "shift_report_allowance_id": fields.String(required=True),
+        "allowance_id": fields.String(required=True, description="Catalog allowance"),
+        "name": fields.String(required=True, description="Name when applied"),
+        "type": fields.String(required=True, enum=["percentage", "fixed"]),
+        "value": fields.Float(required=True, description="Rate (%) or fixed value when applied"),
+        "amount": fields.Float(
+            required=True,
+            description=(
+                "Money of the allowance in the shift payroll: fixed value, or "
+                "round(base × value / 100, 0.01) for percentage. Never null"
+            ),
+        ),
+        "source": fields.String(
+            required=False,
+            enum=["manual", "automatic"],
+            description=(
+                "OK-162: automatic = taken from an employee allowance period when the "
+                "shift was created; manual = selected by the client (all OK-161 snapshots)"
+            ),
+        ),
+    },
 )
 
 shift_report_user_model = Model(
@@ -139,11 +221,49 @@ shift_report_model = Model(
             required=False, description="Comment for the shift report"
         ),
         "shift_report_details_sum": fields.Float(
-            required=False, description="Sum of shift_report_details"
+            required=False,
+            description=(
+                "Base payroll: sum of the work lines (summ). Catalog allowances are "
+                "not inside it; legacy night_shift/extreme_conditions are."
+            ),
         ),
         "shift_report_details_summ_by_estimate": fields.Float(
             required=False,
             description="Actual shift work sum calculated using the estimate price",
+        ),
+        "allowances": fields.List(
+            fields.Nested(shift_report_allowance_model),
+            required=False,
+            description=(
+                "OK-161: allowance snapshots applied to the shift. In "
+                "GET /shift_reports/{id}/view this and the allowance/payroll sums "
+                "are null for a project leader of another specification."
+            ),
+        ),
+        "shift_report_allowances_percentage_sum": fields.Float(
+            required=False,
+            description=(
+                "Percentage allowances: each = round(base × value / 100, 0.01) from the "
+                "same base shift_report_details_sum; 0 while the shift has no work lines."
+            ),
+        ),
+        "shift_report_allowances_fixed_sum": fields.Float(
+            required=False,
+            description=(
+                "Fixed allowances added once to the shift payroll (0 while the "
+                "shift has no work lines)."
+            ),
+        ),
+        "shift_report_allowances_sum": fields.Float(
+            required=False,
+            description="Percentage + fixed allowances of the shift.",
+        ),
+        "shift_report_payroll_sum": fields.Float(
+            required=False,
+            description=(
+                "Shift payroll = shift_report_details_sum + shift_report_allowances_sum. "
+                "Same status rules as shift_report_details_sum."
+            ),
         ),
     },
 )
@@ -171,7 +291,7 @@ shift_report_view_model = Model(
             description="Places selected for this shift with relation comment",
         ),
         "attachments": fields.List(
-            fields.Nested(attachment_view_model),
+            fields.Nested(shift_report_attachment_view_model),
             required=True,
             description="Attachments linked to this shift report",
         ),
@@ -296,4 +416,74 @@ shift_report_filter_parser.add_argument(
 )
 shift_report_filter_parser.add_argument(
     "comment", type=str, required=False, help="Filter by comment"
+)
+
+# OK-178: POST /shift_reports/import
+shift_report_import_material_model = Model(
+    "ShiftReportImportMaterial",
+    {
+        "project_material": fields.String(
+            required=True,
+            format="uuid",
+            description="Project material row of the shift specification linked "
+            "to the item's project_work (not a catalog material id)",
+        ),
+        "quantity": fields.Float(
+            required=True,
+            description="Actual consumption, > 0; independent of the work quantity "
+            "and of the plan. For 'шт.' it is floored to an integer",
+        ),
+    },
+)
+shift_report_import_item_model = Model(
+    "ShiftReportImportItem",
+    {
+        "project_work": fields.String(
+            required=True,
+            format="uuid",
+            description="Project work of the shift specification; the catalog work "
+            "is taken from it",
+        ),
+        "quantity": fields.Float(required=True, description="Completed quantity"),
+        "materials": fields.List(
+            fields.Nested(shift_report_import_material_model),
+            required=False,
+            description="Only these rows are saved; omitted or [] saves none. "
+            "Norms are not applied. A project_material may appear once per item",
+        ),
+    },
+)
+shift_report_import_model = Model(
+    "ShiftReportImport",
+    {
+        "shift_report": fields.String(
+            required=True, format="uuid", description="Existing shift to fill"
+        ),
+        "items": fields.List(
+            fields.Nested(shift_report_import_item_model), required=True, min_items=1
+        ),
+    },
+)
+shift_report_import_result_item_model = Model(
+    "ShiftReportImportResultItem",
+    {
+        "shift_report_detail_id": fields.String(required=True),
+        "shift_report_material_ids": fields.List(
+            fields.String(),
+            required=True,
+            description="Same order as the item's materials",
+        ),
+    },
+)
+shift_report_import_msg_model = Model(
+    "ShiftReportImportMessage",
+    {
+        "msg": fields.String(required=True),
+        "shift_report_id": fields.String(required=True),
+        "items": fields.List(
+            fields.Nested(shift_report_import_result_item_model),
+            required=True,
+            description="Same order as the request items",
+        ),
+    },
 )

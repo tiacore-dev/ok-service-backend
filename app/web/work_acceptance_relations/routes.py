@@ -18,6 +18,7 @@ from app.domain.work_acceptance_relations import (
     WorkAcceptanceRelationNotFoundError,
     WorkAcceptanceRelationValidationError,
 )
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.work_acceptance_relation_models import (
     work_acceptance_relation_all_response,
     work_acceptance_relation_bulk_create_model,
@@ -60,12 +61,14 @@ from app.web._typing import (
     get_required_uuid,
     optional_uuid,
 )
+from app.web.utils.catalog_refs import with_catalog_refs
 
 work_acceptance_relation_ns = Namespace(
     "work_acceptance_relations",
     description="Work acceptance relations management operations",
     path="/work-acceptance-relations",
 )
+register_catalog_ref_models(work_acceptance_relation_ns)
 
 
 def _repo() -> SQLAlchemyWorkAcceptanceRelationRepository:
@@ -244,9 +247,16 @@ class RelationView(Resource):
         try:
             return {
                 "msg": "Work acceptance relation found successfully",
-                "work_acceptance_relation": _response(
-                    GetWorkAcceptanceRelationUseCase(_repo()).execute(_id(relation_id))
-                ),
+                "work_acceptance_relation": with_catalog_refs(
+                    [
+                        _response(
+                            GetWorkAcceptanceRelationUseCase(_repo()).execute(
+                                _id(relation_id)
+                            )
+                        )
+                    ],
+                    work="work_id",
+                )[0],
             }, 200
         except Exception as error:
             return _error(error)
@@ -354,7 +364,9 @@ class RelationAll(Resource):
             )
             return {
                 "msg": "Work acceptance relations found successfully",
-                "work_acceptance_relations": [_response(item) for item in items],
+                "work_acceptance_relations": with_catalog_refs(
+                    [_response(item) for item in items], work="work_id"
+                ),
             }, 200
         except Exception as error:
             return _error(error)

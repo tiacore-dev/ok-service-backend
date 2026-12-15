@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from sqlalchemy import tuple_
+
 from app.database.managers.objects_managers import PlacesManager
 from app.database.managers.place_relations_manager import (
     ProjectPlaceRelationsManager,
@@ -67,7 +69,7 @@ class SQLAlchemyPlaceRelationRepository(PlaceRelationRepository):
         return _project(value) if value else None
 
     def delete_project_place_relation(self, relation_id):
-        return self.project_manager.delete(relation_id) is not None
+        return self.bulk_delete_project_place_relations([relation_id]) > 0
 
     def list_project_place_relations(self):
         return [_project(value) for value in self.project_manager.get_all()]
@@ -179,18 +181,34 @@ class SQLAlchemyPlaceRelationRepository(PlaceRelationRepository):
             return [_project(record.to_dict()) for record in records]
 
     def bulk_delete_project_place_relations(self, relation_ids):
+        from app.database.models import ShiftPlaceRelations, ShiftReports
+        from app.use_cases.place_relations import PlaceRelationConflictError
+
+        model = self.project_manager.model
         with self.project_manager.session_scope() as session:
-            deleted = (
-                session.query(self.project_manager.model)
-                .filter(
-                    self.project_manager.model.project_place_relation_id.in_(
-                        relation_ids
-                    )
-                )
-                .delete(synchronize_session=False)
+            # Shift creation holds these rows FOR SHARE (in place_id order) until
+            # it commits, so after this lock the recheck sees its shift places.
+            relations = (
+                session.query(model)
+                .filter(model.project_place_relation_id.in_(relation_ids))
+                .order_by(model.place_id)
+                .with_for_update()
+                .all()
             )
+            pairs = [(item.project_id, item.place_id) for item in relations]
+            if (
+                pairs
+                and session.query(ShiftPlaceRelations.shift_place_relation_id)
+                .join(ShiftReports)
+                .filter(tuple_(ShiftReports.project, ShiftPlaceRelations.place_id).in_(pairs))
+                .first()
+                is not None
+            ):
+                raise PlaceRelationConflictError("Project place is used by a shift")
+            for item in relations:
+                session.delete(item)
             session.flush()
-            return deleted
+            return len(relations)
 
     def bulk_create_shift_place_relations(self, relations):
         with self.shift_manager.session_scope() as session:

@@ -5,6 +5,7 @@ from sqlalchemy.orm import joinedload
 
 from app.database import db_globals
 from app.database.models import (
+    Acceptances,
     Attachments,
     ObjectAttachments,
     Objects,
@@ -14,8 +15,8 @@ from app.database.models import (
     Projects,
     ShiftReportAttachments,
     ShiftReports,
+    Users,
     WorkAcceptanceAttachments,
-    Acceptances,
 )
 from app.domain.attachments import Attachment, AttachmentTarget
 
@@ -29,6 +30,11 @@ class AttachmentRecord(TypedDict):
     meta: dict[str, str]
     created_at: int
     created_by: UUID
+
+
+class UploaderRecord(TypedDict):
+    login: str
+    name: str
 
 
 class SQLAlchemyAttachmentRepository:
@@ -49,6 +55,13 @@ class SQLAlchemyAttachmentRepository:
     @staticmethod
     def _attachment(model: Attachments) -> Attachment:
         record = cast(AttachmentRecord, model.__dict__)
+        # Read only an eagerly loaded uploader: never lazy-load per row.
+        creator_model = cast(Users | None, model.__dict__.get("creator"))
+        creator = (
+            cast(UploaderRecord, creator_model.__dict__)
+            if creator_model is not None
+            else None
+        )
         return Attachment(
             attachment_id=record["attachment_id"],
             name=record["name"],
@@ -58,6 +71,8 @@ class SQLAlchemyAttachmentRepository:
             meta=record["meta"],
             created_at=record["created_at"],
             created_by=record["created_by"],
+            created_by_login=creator["login"] if creator is not None else None,
+            created_by_name=creator["name"] if creator is not None else None,
         )
 
     def get_target(self, target_type: str, target_id: UUID) -> AttachmentTarget | None:
@@ -130,7 +145,7 @@ class SQLAlchemyAttachmentRepository:
 
     def create_attachments(
         self, target_type: str, target_id: UUID, attachments: list[Attachment]
-    ) -> None:
+    ) -> list[Attachment]:
         relation_model, target_column, _ = self._relations[target_type]
         session = self._session()
         try:
@@ -155,7 +170,19 @@ class SQLAlchemyAttachmentRepository:
                         }
                     )
                 )
+            # Read back before commit: a failed read rolls back, so S3 compensation stays safe.
+            session.flush()
+            ids = [attachment.attachment_id for attachment in attachments]
+            rows = {
+                row.attachment_id: row
+                for row in session.query(Attachments)
+                .options(joinedload(Attachments.creator))
+                .populate_existing()
+                .filter(Attachments.attachment_id.in_(ids))
+            }
+            persisted = [self._attachment(rows[attachment_id]) for attachment_id in ids]
             session.commit()
+            return persisted
         except Exception:
             session.rollback()
             raise
@@ -183,7 +210,11 @@ class SQLAlchemyAttachmentRepository:
             relations = (
                 session.query(relation_model)
                 .join(relation_model.attachment)
-                .options(joinedload(relation_model.attachment))
+                .options(
+                    joinedload(relation_model.attachment).joinedload(
+                        Attachments.creator
+                    )
+                )
                 .filter(getattr(relation_model, target_column) == target_id)
                 .order_by(Attachments.created_at.desc())
                 .all()

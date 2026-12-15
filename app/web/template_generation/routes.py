@@ -6,6 +6,7 @@ from flask import Response, current_app, request
 from flask_restx import Model, Resource, fields
 from marshmallow import ValidationError
 
+from app.adapters.statistics import RedisProjectMaterialStatistics
 from app.adapters.template_generation import HTTPTemplateGenerator
 from app.adapters.template_generation.data_repository import (
     MarshmallowDocumentDataSerializer,
@@ -62,7 +63,13 @@ parameters_model = Model(
         ),
         "projects": fields.List(
             fields.String,
-            description="Фильтр спецификаций для object_report и shift_report_list",
+            description="Фильтр спецификаций для object_report, shift_report_list и work_progress",
+        ),
+        "objects": fields.List(
+            fields.String, description="Фильтр объектов для work_progress"
+        ),
+        "search": fields.String(
+            description="Поиск по названию объекта для work_progress, как в GET /objects/get-stat"
         ),
     },
 )
@@ -96,7 +103,10 @@ def _use_case():
         templates=SQLAlchemyTemplateRepository(),
         storage=S3TemplateStorage(),
         data_builder=BuildDocumentData(
-            SQLAlchemyDocumentDataRepository(), MarshmallowDocumentDataSerializer()
+            SQLAlchemyDocumentDataRepository(
+                RedisProjectMaterialStatistics(current_app.extensions["redis"])
+            ),
+            MarshmallowDocumentDataSerializer(),
         ),
     )
 
@@ -123,7 +133,7 @@ class TemplateGenerateNew(Resource):
                 raise ValidationError("Тело запроса должно быть объектом")
             data = cast(TemplateGenerationPayload, loaded)
             parameters = data["parameters"]
-            for key in ("users", "projects"):
+            for key in ("users", "projects", "objects"):
                 if key in parameters:
                     parameters[key] = tuple(parameters[key])
             result = _use_case().execute(

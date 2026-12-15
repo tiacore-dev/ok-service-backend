@@ -1,6 +1,7 @@
 from .entities import ProjectWork
 from .errors import (
     ProjectWorkForbiddenError,
+    ProjectWorkInUseError,
     ProjectWorkNotFoundError,
     ProjectWorkValidationError,
 )
@@ -8,6 +9,7 @@ from .errors import (
 __all__ = [
     "ProjectWork",
     "ProjectWorkForbiddenError",
+    "ProjectWorkInUseError",
     "ProjectWorkNotFoundError",
     "ProjectWorkValidationError",
 ]

@@ -73,6 +73,12 @@ class ShiftReports(Base):
     shift_report_materials = relationship(
         "ShiftReportMaterials", back_populates="shift_reports", cascade="all, delete"
     )
+    # Read only: snapshots are written by AllowancesManager; the DB cascades deletes.
+    shift_report_allowances = relationship(
+        "ShiftReportAllowances",
+        viewonly=True,
+        order_by="ShiftReportAllowances.name",
+    )
     shift_place_relations = relationship(
         "ShiftPlaceRelations", back_populates="shift_report", passive_deletes=True
     )

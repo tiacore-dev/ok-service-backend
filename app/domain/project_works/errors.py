@@ -16,3 +16,7 @@ class ProjectWorkNotFoundError(ProjectWorkError):
 
 class ProjectWorkForbiddenError(ProjectWorkError):
     """Raised when actor is not allowed to perform a project work action."""
+
+
+class ProjectWorkInUseError(ProjectWorkError):
+    """Raised when a project work cannot be deleted while materials link to it."""

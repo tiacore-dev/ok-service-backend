@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from decimal import Decimal
 from typing import Any, NotRequired, TypedDict, cast
 from uuid import UUID, uuid4
 
@@ -10,7 +11,7 @@ from flask_jwt_extended import get_jwt_identity as _get_jwt_identity
 from flask_restx import Namespace, Resource, fields
 from marshmallow import ValidationError
 from sqlalchemy.exc import IntegrityError
-from werkzeug.exceptions import Conflict
+from werkzeug.exceptions import Conflict, UnprocessableEntity
 
 from app.adapters.attachments import list_attachment_view_data
 from app.adapters.place_relations import SQLAlchemyPlaceRelationRepository
@@ -24,6 +25,11 @@ from app.adapters.statistics import (
     RedisProjectWorkStatistics,
 )
 from app.decorators import api_key_or_jwt_required
+from app.domain.allowances import (
+    AllowanceError,
+    AllowanceUnavailableError,
+    LegacyModifierConflictError,
+)
 from app.domain.shift_reports import (
     ShiftReportConflictError,
     ShiftReportForbiddenError,
@@ -31,6 +37,7 @@ from app.domain.shift_reports import (
     ShiftReportValidationError,
     ShiftReportWorkUnavailableError,
 )
+from app.routes.models.catalog_ref_models import register_catalog_ref_models
 from app.routes.models.shift_report_detail_models import (
     project_work_brief_model,
     shift_report_brief_model,
@@ -46,13 +53,20 @@ from app.routes.models.shift_report_detail_models import (
     work_unavailable_error_model,
 )
 from app.routes.models.shift_report_models import (
+    allowance_unavailable_error_model,
     shift_report_all_response,
+    shift_report_allowance_model,
     shift_report_bulk_create_model,
     shift_report_bulk_msg_model,
     shift_report_create_model,
     shift_report_detail_model,
     shift_report_edit_model,
     shift_report_filter_parser,
+    shift_report_import_item_model,
+    shift_report_import_material_model,
+    shift_report_import_model,
+    shift_report_import_msg_model,
+    shift_report_import_result_item_model,
     shift_report_model,
     shift_report_msg_model,
     shift_report_response,
@@ -71,6 +85,7 @@ from app.schemas.shift_report_schemas import (
     ShiftReportCreateSchema,
     ShiftReportEditSchema,
     ShiftReportFilterSchema,
+    ShiftReportImportSchema,
 )
 from app.use_cases.place_relations import PlaceRelationConflictError
 from app.use_cases.shift_reports import (
@@ -83,6 +98,10 @@ from app.use_cases.shift_reports import (
     DeleteShiftReportUseCase,
     GetShiftReportDetailUseCase,
     GetShiftReportUseCase,
+    ImportShiftMaterialCommand,
+    ImportShiftReportCommand,
+    ImportShiftReportWorksUseCase,
+    ImportShiftWorkCommand,
     ListShiftReportDetailsUseCase,
     ListShiftReportsUseCase,
     ShiftReportActor,
@@ -97,6 +116,8 @@ from app.use_cases.shift_reports import (
     UpdateShiftReportUseCase,
 )
 from app.use_cases.shift_reports.create_shift_reports import CreateShiftReportsUseCase
+from app.use_cases.shift_reports.dto import IdempotencyKey
+from app.use_cases.shift_reports.get_shift_report import can_view_shift_allowances
 from app.web._typing import (
     get_optional_bool,
     get_optional_float,
@@ -107,7 +128,11 @@ from app.web._typing import (
     get_required_uuid,
     to_plain_dict,
 )
-from app.web.attachments.contract import attachment_view_model
+from app.web.attachments.contract import (
+    attachment_uploader_model,
+    shift_report_attachment_view_model,
+)
+from app.web.utils.catalog_refs import with_catalog_refs
 
 logger = logging.getLogger("ok_service")
 
@@ -117,21 +142,39 @@ shift_report_ns = Namespace(
 shift_report_details_ns = Namespace(
     "shift_report_details", description="Shift report details management operations"
 )
+register_catalog_ref_models(shift_report_details_ns)
 
 shift_report_ns.models[shift_report_model.name] = shift_report_model
 shift_report_ns.models[shift_report_user_model.name] = shift_report_user_model
 shift_report_ns.models[shift_report_updater_model.name] = shift_report_updater_model
 shift_report_ns.models[shift_report_detail_model.name] = shift_report_detail_model
 shift_report_ns.models[shift_report_create_model.name] = shift_report_create_model
-shift_report_ns.models[shift_report_bulk_create_model.name] = shift_report_bulk_create_model
+shift_report_ns.models[shift_report_bulk_create_model.name] = (
+    shift_report_bulk_create_model
+)
 shift_report_ns.models[shift_report_bulk_msg_model.name] = shift_report_bulk_msg_model
 shift_report_ns.models[shift_report_edit_model.name] = shift_report_edit_model
+for _model in (
+    shift_report_import_material_model,
+    shift_report_import_item_model,
+    shift_report_import_model,
+    shift_report_import_result_item_model,
+    shift_report_import_msg_model,
+):
+    shift_report_ns.models[_model.name] = _model
 shift_report_ns.models[shift_report_msg_model.name] = shift_report_msg_model
 shift_report_ns.models[shift_report_response.name] = shift_report_response
-shift_report_ns.models[attachment_view_model.name] = attachment_view_model
+shift_report_ns.models[attachment_uploader_model.name] = attachment_uploader_model
+shift_report_ns.models[shift_report_attachment_view_model.name] = (
+    shift_report_attachment_view_model
+)
 shift_report_ns.models[shift_report_all_response.name] = shift_report_all_response
 shift_report_ns.models[shift_report_view_model.name] = shift_report_view_model
 shift_report_ns.models[work_unavailable_error_model.name] = work_unavailable_error_model
+shift_report_ns.models[shift_report_allowance_model.name] = shift_report_allowance_model
+shift_report_ns.models[allowance_unavailable_error_model.name] = (
+    allowance_unavailable_error_model
+)
 shift_report_details_ns.models[work_unavailable_error_model.name] = (
     work_unavailable_error_model
 )
@@ -181,6 +224,9 @@ class ShiftReportCreatePayload(TypedDict):
     extreme_conditions: NotRequired[bool]
     short_shift: NotRequired[bool]
     comment: NotRequired[str | None]
+    places: NotRequired[list[UUID]]
+    allowances: NotRequired[list[UUID]]
+    excluded_allowances: NotRequired[list[UUID]]
 
 
 class ShiftReportEditPayload(TypedDict, total=False):
@@ -201,6 +247,7 @@ class ShiftReportEditPayload(TypedDict, total=False):
     short_shift: bool
     deleted: bool
     comment: str | None
+    allowances: list[UUID]
 
 
 def get_jwt_identity():
@@ -301,8 +348,24 @@ def _build_list_query(data: dict[str, Any]) -> ShiftReportListQuery:
     )
 
 
+IDEMPOTENCY_KEY_DOC = {
+    "Idempotency-Key": {
+        "in": "header",
+        "type": "string",
+        "required": False,
+        "description": (
+            "Optional, 1-128 of A-Z a-z 0-9 . _ : -. Reuse the same key when "
+            "retrying one operation: the original ids are returned and nothing "
+            "is created again. A different request with the same key gets 409."
+        ),
+    }
+}
+
 WORK_UNAVAILABLE_RESPONSE_DOC = (
     "Work is unavailable for the shift performer category (price -1)"
+)
+ALLOWANCE_UNAVAILABLE_RESPONSE_DOC = (
+    "Allowance is archived, unknown or not available for the shift project"
 )
 
 
@@ -318,9 +381,59 @@ def _abort_work_unavailable(error: ShiftReportWorkUnavailableError):
     raise conflict from error
 
 
+def _abort_allowance_unavailable(error: AllowanceUnavailableError):
+    unprocessable = UnprocessableEntity()
+    unprocessable.data = {  # type: ignore[attr-defined]
+        "msg": str(error),
+        "code": error.code,
+        "allowance_ids": [str(item) for item in error.allowance_ids],
+    }
+    raise unprocessable from error
+
+
+def _with_allowances(payloads: list[dict[str, Any]], *, include_unsigned: bool) -> None:
+    """Add allowance snapshots and the payroll breakdown, in two queries.
+
+    Payroll = shift_report_details_sum (base) + percentage + fixed allowances.
+    """
+    ids = [UUID(str(item["shift_report_id"])) for item in payloads]
+    repository = _repository()
+    allowances = repository.get_shift_allowances(ids)
+    sums = repository.get_allowance_sums(ids)
+    for payload, shift_report_id in zip(payloads, ids):
+        payload["allowances"] = allowances.get(shift_report_id, [])
+        # Same rows as shift_report_details_sum: signed only unless include_unsigned.
+        counted = not payload.get("deleted") and (
+            include_unsigned or payload.get("signed")
+        )
+        parts = sums.get(shift_report_id, {}) if counted else {}
+        percentage = Decimal(parts.get("percentage", 0))
+        fixed = Decimal(parts.get("fixed", 0))
+        base = Decimal(str(payload.get("shift_report_details_sum") or 0))
+        payload["shift_report_allowances_percentage_sum"] = float(percentage)
+        payload["shift_report_allowances_fixed_sum"] = float(fixed)
+        payload["shift_report_allowances_sum"] = float(percentage + fixed)
+        payload["shift_report_payroll_sum"] = float(base + percentage + fixed)
+
+
+_ALLOWANCE_FIELDS = (
+    "allowances",
+    "shift_report_allowances_percentage_sum",
+    "shift_report_allowances_fixed_sum",
+    "shift_report_allowances_sum",
+    "shift_report_payroll_sum",
+)
+
+
 def _map_error(error: Exception):
     if isinstance(error, ShiftReportWorkUnavailableError):
         _abort_work_unavailable(error)
+    if isinstance(error, AllowanceUnavailableError):
+        _abort_allowance_unavailable(error)
+    if isinstance(error, LegacyModifierConflictError):
+        return {"msg": str(error)}, 409
+    if isinstance(error, AllowanceError):
+        return {"msg": str(error)}, 400
     if isinstance(error, PlaceRelationConflictError):
         return {"msg": str(error)}, 409
     if isinstance(error, ShiftReportNotFoundError):
@@ -369,15 +482,35 @@ def _create_command(data: dict[str, Any]) -> CreateShiftReportCommand:
         ]
         if details
         else None,
+        places=tuple(data.get("places") or ()),
+        allowances=tuple(data.get("allowances") or ()),
+        excluded_allowances=tuple(data.get("excluded_allowances") or ()),
     )
+
+
+def _idempotency_key(current_user: dict[str, Any]) -> IdempotencyKey | None:
+    value = request.headers.get("Idempotency-Key")
+    if value is None:
+        return None
+    # API keys act as a shared admin user, so they are scoped by key id.
+    principal = (
+        f"api_key:{g.api_key_id}"
+        if getattr(g, "auth_via_api_key", False)
+        else f"user:{current_user.get('user_id')}"
+    )
+    return IdempotencyKey(principal=principal, value=value)
 
 
 @shift_report_ns.route("/add")
 class ShiftReportAdd(Resource):
     @api_key_or_jwt_required
     @shift_report_ns.expect(shift_report_create_model, validate=False)
+    @shift_report_ns.doc(params=IDEMPOTENCY_KEY_DOC)
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
+    )
+    @shift_report_ns.response(
+        422, ALLOWANCE_UNAVAILABLE_RESPONSE_DOC, allowance_unavailable_error_model
     )
     @shift_report_ns.marshal_with(shift_report_msg_model)
     def post(self):
@@ -391,12 +524,12 @@ class ShiftReportAdd(Resource):
             )
             data = cast(ShiftReportCreatePayload, schema.load(raw_payload))
             command = _create_command(dict(data))
-            report = CreateShiftReportUseCase(repository=_repository()).execute(
-                command, _actor(current_user)
-            )
+            shift_report_id = CreateShiftReportUseCase(
+                repository=_repository()
+            ).execute(command, _actor(current_user), _idempotency_key(current_user))
             return {
                 "msg": "New shift report added successfully",
-                "shift_report_id": str(report.shift_report_id),
+                "shift_report_id": str(shift_report_id),
             }, 200
         except Exception as error:
             logger.error(
@@ -409,8 +542,16 @@ class ShiftReportAdd(Resource):
 class ShiftReportBulkAdd(Resource):
     @api_key_or_jwt_required
     @shift_report_ns.expect(shift_report_bulk_create_model, validate=False)
+    @shift_report_ns.doc(
+        params=IDEMPOTENCY_KEY_DOC,
+        description="OK-156: admin, manager; project-leader only on a specification "
+        "they lead (403 otherwise, nothing is created); user 403.",
+    )
     @shift_report_ns.response(
         409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
+    )
+    @shift_report_ns.response(
+        422, ALLOWANCE_UNAVAILABLE_RESPONSE_DOC, allowance_unavailable_error_model
     )
     @shift_report_ns.response(200, "Success", shift_report_bulk_msg_model)
     def post(self):
@@ -419,23 +560,87 @@ class ShiftReportBulkAdd(Resource):
             raw_payload = to_plain_dict(
                 request.get_json(silent=True), "Request body is required"
             )
-            data = cast(
-                dict[str, Any], ShiftReportBulkCreateSchema().load(raw_payload)
-            )
+            data = cast(dict[str, Any], ShiftReportBulkCreateSchema().load(raw_payload))
             commands = [
                 _create_command({**data, "user": user_id})
                 for user_id in data["user_ids"]
             ]
-            reports = CreateShiftReportsUseCase(repository=_repository()).execute(
-                commands, _actor(current_user)
-            )
+            shift_report_ids = CreateShiftReportsUseCase(
+                repository=_repository()
+            ).execute(commands, _actor(current_user), _idempotency_key(current_user))
             return {
                 "msg": "New shift reports added successfully",
-                "shift_report_ids": [str(report.shift_report_id) for report in reports],
+                "shift_report_ids": [str(item) for item in shift_report_ids],
             }, 200
         except Exception as error:
             logger.error(
                 f"Error adding shift reports: {error}", extra={"login": current_user}
+            )
+            return _map_error(error)
+
+
+@shift_report_ns.route("/import")
+class ShiftReportImport(Resource):
+    @api_key_or_jwt_required
+    @shift_report_ns.expect(shift_report_import_model, validate=False)
+    @shift_report_ns.doc(
+        params=IDEMPOTENCY_KEY_DOC,
+        description="OK-178: fill an existing shift with completed works and "
+        "their actual material consumption in one transaction. Only the submitted "
+        "materials are saved; norms are not applied. Same editing rules as "
+        "PATCH /shift_reports/{id}/edit. Roles: admin, manager; project-leader "
+        "only into shifts of specifications they lead (403); user only into his own "
+        "shift. See docs/shift-report-import.md.",
+    )
+    @shift_report_ns.response(
+        409, WORK_UNAVAILABLE_RESPONSE_DOC, work_unavailable_error_model
+    )
+    @shift_report_ns.response(200, "Success", shift_report_import_msg_model)
+    def post(self):
+        current_user = _get_current_user()
+        try:
+            raw_payload = to_plain_dict(
+                request.get_json(silent=True), "Request body is required"
+            )
+            data = cast(dict[str, Any], ShiftReportImportSchema().load(raw_payload))
+            command = ImportShiftReportCommand(
+                shift_report=data["shift_report"],
+                items=tuple(
+                    ImportShiftWorkCommand(
+                        project_work=item["project_work"],
+                        quantity=Decimal(str(item["quantity"])),
+                        materials=tuple(
+                            ImportShiftMaterialCommand(
+                                project_material=material["project_material"],
+                                quantity=Decimal(str(material["quantity"])),
+                            )
+                            for material in item["materials"]
+                        ),
+                    )
+                    for item in data["items"]
+                ),
+            )
+            result = ImportShiftReportWorksUseCase(repository=_repository()).execute(
+                command, _actor(current_user), _idempotency_key(current_user)
+            )
+            return {
+                "msg": "Shift report works imported successfully",
+                "shift_report_id": str(command.shift_report),
+                "items": [
+                    {
+                        "shift_report_detail_id": str(item.shift_report_detail_id),
+                        "shift_report_material_ids": [
+                            str(material_id)
+                            for material_id in item.shift_report_material_ids
+                        ],
+                    }
+                    for item in result
+                ],
+            }, 200
+        except Exception as error:
+            logger.error(
+                f"Error importing shift report works: {error}",
+                extra={"login": current_user},
             )
             return _map_error(error)
 
@@ -450,8 +655,9 @@ class ShiftReportView(Resource):
             f"Request to view shift report: {report_id}", extra={"login": current_user}
         )
         try:
+            actor = _actor(current_user)
             report = GetShiftReportUseCase(repository=_repository()).execute(
-                _parse_uuid(report_id), _actor(current_user)
+                _parse_uuid(report_id), actor
             )
             response = shift_report_entity_to_response(report)
             relation_repository = SQLAlchemyPlaceRelationRepository()
@@ -476,6 +682,11 @@ class ShiftReportView(Resource):
                     report.shift_report_id
                 )
             )
+            _with_allowances([response], include_unsigned=False)
+            if not can_view_shift_allowances(_repository(), report, actor):
+                # The payroll total would reveal the allowance amounts too.
+                for field in _ALLOWANCE_FIELDS:
+                    response[field] = None
             return {
                 "msg": "Shift report found successfully",
                 "shift_report": response,
@@ -662,6 +873,9 @@ class ShiftReportSign(Resource):
 class ShiftReportEdit(Resource):
     @api_key_or_jwt_required
     @shift_report_ns.expect(shift_report_edit_model, validate=False)
+    @shift_report_ns.response(
+        422, ALLOWANCE_UNAVAILABLE_RESPONSE_DOC, allowance_unavailable_error_model
+    )
     @shift_report_ns.marshal_with(shift_report_msg_model)
     def patch(self, report_id):
         current_user = _get_current_user()
@@ -701,6 +915,9 @@ class ShiftReportEdit(Resource):
                     short_shift=get_optional_bool(data, "short_shift"),
                     deleted=get_optional_bool(data, "deleted"),
                     comment=get_optional_str(data, "comment"),
+                    allowances=(
+                        tuple(data["allowances"]) if "allowances" in data else None
+                    ),
                 ),
                 _actor(current_user),
             )
@@ -771,6 +988,7 @@ class ShiftReportAll(Resource):
                     )
                 )
                 response_reports.append(payload)
+            _with_allowances(response_reports, include_unsigned=True)
             return {
                 "msg": "Shift reports found successfully",
                 "shift_reports": response_reports,
@@ -894,7 +1112,9 @@ class ShiftReportDetailsView(Resource):
             )
             return {
                 "msg": "Shift report detail found successfully",
-                "shift_report_detail": shift_report_detail_entity_to_response(detail),
+                "shift_report_detail": with_catalog_refs(
+                    [shift_report_detail_entity_to_response(detail)], work="work"
+                )[0],
             }, 200
         except Exception as error:
             logger.error(
@@ -1030,12 +1250,15 @@ class ShiftReportDetailsAll(Resource):
             repository = _repository()
             return {
                 "msg": "Shift report details found successfully",
-                "shift_report_details": [
-                    _detail_response_with_stats(
-                        item, repository, with_stat=args.get("with_stat", False)
-                    )
-                    for item in details
-                ],
+                "shift_report_details": with_catalog_refs(
+                    [
+                        _detail_response_with_stats(
+                            item, repository, with_stat=args.get("with_stat", False)
+                        )
+                        for item in details
+                    ],
+                    work="work",
+                ),
             }, 200
         except Exception as error:
             logger.error(
@@ -1084,7 +1307,7 @@ class ShiftReportDetailsByReports(Resource):
                     )
             return {
                 "msg": "Shift report details found successfully",
-                "shift_report_details": details,
+                "shift_report_details": with_catalog_refs(details, work="work"),
             }, 200
         except Exception as error:
             logger.error(

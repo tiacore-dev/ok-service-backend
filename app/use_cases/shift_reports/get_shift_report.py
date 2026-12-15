@@ -29,3 +29,14 @@ class GetShiftReportUseCase:
         if shift_report is None:
             raise ShiftReportNotFoundError("Shift report not found")
         return shift_report
+
+
+def can_view_shift_allowances(
+    repository: ShiftReportRepository, report: ShiftReport, actor: ShiftReportActor
+) -> bool:
+    """Applied allowances: admin, manager, the shift employee, the specification leader."""
+    if actor.role in {"admin", "manager"} or report.user == actor.user_id:
+        return True
+    return actor.role == "project-leader" and report.project in set(
+        repository.get_project_ids_by_leader(actor.user_id)
+    )

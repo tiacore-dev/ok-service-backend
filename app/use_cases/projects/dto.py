@@ -34,6 +34,8 @@ class UpdateProjectCommand:
     extreme_conditions_available: bool | None = None
     deleted: bool | None = None
     payroll_plan: float | None = None
+    # None means "keep" unless provided: explicit null clears the plan
+    payroll_plan_provided: bool = False
 
 
 @dataclass(frozen=True, slots=True)

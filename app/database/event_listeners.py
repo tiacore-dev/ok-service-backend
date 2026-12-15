@@ -183,7 +183,6 @@ def notify_on_shift_reports_change(target, event_name):
             )
             shift_report = shift_manager.get_by_id(target.shift_report_id)
             if shift_report:
-                update_conditions(shift_report, target)
                 previous_signed = shift_report["signed"]  # Старое значение
                 current_signed = target.signed  # Новое значение
                 if previous_signed is False and current_signed is True:
@@ -218,28 +217,6 @@ def notify_on_shift_reports_change(target, event_name):
     except Exception as ex:
         logger.error(
             f"[ShiftReports] Ошибка при отправке уведомления: {ex}", exc_info=True
-        )
-
-
-def update_conditions(shift_report, target):
-    previous_extreme = shift_report["extreme_conditions"]
-    previous_night = shift_report["night_shift"]
-    current_extreme = target.extreme_conditions
-    current_night = target.night_shift
-    if previous_extreme != current_extreme or previous_night != current_night:
-        logger.info(
-            "[ShiftReports] Обнаружены изменения в особых условиях, обновляем стоимость."
-        )
-        from app.database.managers.shift_reports_managers import (
-            ShiftReportsDetailsManager,
-        )
-
-        details_manager = ShiftReportsDetailsManager()
-        details_manager.recalculate_by_conditions(
-            shift_report["shift_report_id"],
-            target.extreme_conditions,
-            target.night_shift,
-            target.user,
         )
 
 

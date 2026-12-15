@@ -4,6 +4,7 @@ from app.domain.templates import TemplateTypes
 from app.schemas.template_data_schemas import (
     ObjectReportRequestSchema,
     PayrollRequestSchema,
+    WorkProgressRequestSchema,
 )
 
 
@@ -26,6 +27,7 @@ class TemplateGenerateSchema(Schema):
             TemplateTypes.SHIFT_REPORT_LIST: ObjectReportRequestSchema,
             TemplateTypes.PAYROLL: PayrollRequestSchema,
             TemplateTypes.OBJECT_REPORT: ObjectReportRequestSchema,
+            TemplateTypes.WORK_PROGRESS: WorkProgressRequestSchema,
         }
         try:
             data["parameters"] = schemas[kind]().load(data["parameters"])

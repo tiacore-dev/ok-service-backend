@@ -7,16 +7,15 @@ load_dotenv()
 
 def set_admin():
     password = os.getenv("PASSWORD")
+    if not password:
+        # An empty PASSWORD would create or reset the admin with a guessable password.
+        print("PASSWORD is not set, admin bootstrap skipped")
+        return None
     from app.database.managers.user_manager import UserManager
 
-    db = UserManager()
-    if not db.exists(login="admin"):
-        admin_id = db.create_main_admin(password=password)
-        print("New admin added successfully")
-        return admin_id
-    else:
-        admin = db.filter_one_by_dict(login="admin")
-        return admin["user_id"]  # type: ignore
+    admin_id = UserManager().sync_main_admin(password)
+    print("Admin bootstrap done")
+    return admin_id
 
 
 def set_roles():

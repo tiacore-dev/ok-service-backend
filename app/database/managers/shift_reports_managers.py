@@ -8,9 +8,14 @@ from sqlalchemy.orm import aliased, joinedload
 from sqlalchemy.sql import func
 
 from app.database.managers.abstract_manager import BaseDBManager
+from app.database.managers.allowances_manager import AllowancesManager
 from app.database.managers.project_material_matching import find_project_material_id, validate_shift_material_record
 from app.database.models import (
     Leaves,
+    Materials,
+    Places,
+    ProjectMaterials,
+    ProjectPlaceRelations,
     Projects,
     ShiftReportDetails,
     ShiftReportMaterials,
@@ -22,14 +27,27 @@ from app.database.models import (
     ShiftPlaceRelations,
 )
 from app.database.time_utils import utc_epoch_milliseconds
+from app.domain.allowances import (
+    LegacyModifierConflictError,
+    detail_payroll,
+)
 from app.domain.shift_report_materials import ShiftReportMaterialValidationError
+from app.domain.shift_report_materials.policies import normalize_material_quantity
 from app.domain.shift_reports import (
     ShiftReportConflictError,
     ShiftReportForbiddenError,
+    ShiftReportNotFoundError,
+    ShiftReportValidationError,
+    ShiftReportWorkPriceConflictError,
     ShiftReportWorkUnavailableError,
     calculate_distance_meters,
 )
-from app.domain.work_prices import is_unavailable_work_price
+from app.domain.work_prices import (
+    UNAVAILABLE_WORK_PRICE,
+    PriceResolution,
+    ResolvedWorkPrice,
+    resolve_work_price,
+)
 
 logger = logging.getLogger("ok_service")
 
@@ -78,19 +96,38 @@ class ShiftManager(BaseDBManager):
         if leave_conflict:
             raise ShiftReportConflictError(message)
 
-    def count_summ(self, work_id, shift_report_id, session=None):
-        """Подсчитывает сумму работы с учётом сменных условий"""
+    @staticmethod
+    def _resolve_price(session, work_id, category) -> ResolvedWorkPrice:
+        """Active prices only. Conflicting amounts abort the caller's transaction."""
+        resolved = resolve_work_price(
+            price
+            for (price,) in session.query(WorkPrices.price).filter(
+                WorkPrices.work == work_id,
+                WorkPrices.category == category,
+                WorkPrices.deleted.is_(False),
+            )
+        )
+        if resolved.status is PriceResolution.CONFLICT:
+            raise ShiftReportWorkPriceConflictError(work_id, category)
+        return resolved
+
+    def count_summ(self, work_id, shift_report_id, quantity, session=None):
+        """Начисление по строке работ с учётом надбавок смены (OK-161)."""
         try:
             if session is None:
                 with self.session_scope() as session:
-                    return self._count_summ_internal(work_id, shift_report_id, session)
+                    return self._count_summ_internal(
+                        work_id, shift_report_id, quantity, session
+                    )
             else:
-                return self._count_summ_internal(work_id, shift_report_id, session)
+                return self._count_summ_internal(
+                    work_id, shift_report_id, quantity, session
+                )
         except Exception as e:
             logger.error(f"Ошибка при подсчете суммы: {e}", extra={"login": "database"})
             raise
 
-    def _count_summ_internal(self, work_id, shift_report_id, session):
+    def _count_summ_internal(self, work_id, shift_report_id, quantity, session):
         """Внутренний метод для подсчёта суммы, без открытия новой сессии"""
 
         shift_report_id = self._convert_to_uuid(shift_report_id)
@@ -111,17 +148,13 @@ class ShiftManager(BaseDBManager):
             logger.warning(f"User {shift_report.user} не найден")
             return Decimal(0)
 
-        work_price = (
-            session.query(WorkPrices)
-            .filter(WorkPrices.work == work_id, WorkPrices.category == user.category)
-            .first()
-        )
+        resolved = self._resolve_price(session, work_id, user.category)
 
-        if not work_price:
+        if resolved.status is PriceResolution.MISSING:
             logger.warning(f"WorkPrices для work_id {work_id} не найден")
             return Decimal(0)
 
-        if is_unavailable_work_price(work_price.price):
+        if resolved.status is PriceResolution.UNAVAILABLE:
             # -1 marks the work as unavailable; it is never a payment amount.
             # New details with such a work are rejected before this point.
             logger.warning(
@@ -129,18 +162,28 @@ class ShiftManager(BaseDBManager):
             )
             return Decimal(0)
 
-        price = work_price.price
-        summ = price or Decimal(0)  # Берём цену работы
+        return detail_payroll(
+            resolved.price,
+            quantity,
+            AllowancesManager.shift_percentages(shift_report),
+        )
 
-        if shift_report.extreme_conditions:
-            logger.debug("Extreme conditions")
-            summ += price * Decimal("0.25")
 
-        if shift_report.night_shift:
-            logger.debug("Night shift")
-            summ += price * Decimal("0.25")
+def ensure_leads_projects(session, project_ids, leader_id, message):
+    """Raise unless ``leader_id`` leads every project; call under the shift lock.
 
-        return summ
+    FOR SHARE on the project rows (in id order): a concurrent change of the
+    specification leader waits for this transaction, so the check cannot go stale.
+    """
+    leaders = dict(
+        session.query(Projects.project_id, Projects.project_leader)
+        .filter(Projects.project_id.in_(project_ids))
+        .order_by(Projects.project_id)
+        .with_for_update(read=True)
+        .all()
+    )
+    if any(leaders.get(project_id) != leader_id for project_id in project_ids):
+        raise ShiftReportForbiddenError(message)
 
 
 class ShiftReportsManager(ShiftManager):
@@ -264,6 +307,39 @@ class ShiftReportsManager(ShiftManager):
                 float(object_record.ltd),
             )
 
+    def _lock_available_places(self, session, project_id, place_ids):
+        """Return unique places linked to the project and not deleted.
+
+        FOR SHARE keeps the place and its project link from being soft-deleted
+        or unlinked until this transaction ends.
+        """
+        place_ids = list(dict.fromkeys(self._convert_to_uuid(item) for item in place_ids))
+        if not place_ids:
+            return []
+        available = {
+            row.place_id
+            for row in session.query(Places.place_id)
+            .join(
+                ProjectPlaceRelations,
+                ProjectPlaceRelations.place_id == Places.place_id,
+            )
+            .filter(
+                ProjectPlaceRelations.project_id == project_id,
+                Places.place_id.in_(place_ids),
+                Places.deleted.is_(False),
+            )
+            # Same place_id order as the unlink lock: no deadlock between them.
+            .order_by(Places.place_id)
+            .with_for_update(read=True)
+        }
+        unavailable = [str(item) for item in place_ids if item not in available]
+        if unavailable:
+            raise ShiftReportConflictError(
+                "Places are not available for the shift project: "
+                + ", ".join(unavailable)
+            )
+        return place_ids
+
     def add_shift_report_with_details(self, data, created_by):
         """Добавляет shift_report и shift_report_details в одной транзакции"""
 
@@ -309,10 +385,30 @@ class ShiftReportsManager(ShiftManager):
                     raise ShiftReportConflictError(
                         "Shift report can be created only for a project in progress"
                     )
+                # Soft delete keeps the status; checked under the row lock above.
+                if project.deleted:
+                    raise ShiftReportConflictError(
+                        "Shift report cannot be created for a deleted project"
+                    )
+                # FOR SHARE: a concurrent soft delete waits for this commit, or
+                # commits first and is seen here.
+                employee_deleted = (
+                    session.query(Users.deleted)
+                    .filter(Users.user_id == shift_report_data["user"])
+                    .with_for_update(read=True)
+                    .scalar()
+                )
+                if employee_deleted is not False:
+                    raise ShiftReportConflictError(
+                        f"Employee is deleted: {shift_report_data['user']}"
+                    )
                 self._check_leave_conflict(
                     session,
                     shift_report_data["user"],
                     date=shift_report_data["date"],
+                )
+                place_ids = self._lock_available_places(
+                    session, shift_report_data["project"], data.get("places") or []
                 )
 
                 self._fill_missing_distances(session, shift_report_data)
@@ -321,6 +417,18 @@ class ShiftReportsManager(ShiftManager):
                 new_report = ShiftReports(**shift_report_data)
                 session.add(new_report)
                 session.flush()  # Генерирует shift_report_id без коммита
+                # Lines are base pay only; percentage amounts are repriced after them.
+                # OK-162: per employee and shift day, under the employee lock above.
+                AllowancesManager.apply_to_shift(
+                    session,
+                    new_report,
+                    data.get("allowances") or (),
+                    shift_report_data["created_by"],
+                    automatic=AllowancesManager.automatic_allowance_ids(
+                        session, new_report
+                    )
+                    - set(data.get("excluded_allowances") or ()),
+                )
 
                 # 2. Создаем `shift_report_details`, если есть
                 if shift_report_details_data:
@@ -330,14 +438,12 @@ class ShiftReportsManager(ShiftManager):
                             shift_report=new_report.shift_report_id,
                             work=self._convert_to_uuid(detail["work"]),
                             quantity=detail["quantity"],
-                            summ=(
-                                self.count_summ(
-                                    self._convert_to_uuid(detail["work"]),
-                                    new_report.shift_report_id,
-                                    session,
-                                )
-                            )
-                            * Decimal(detail["quantity"]),
+                            summ=self.count_summ(
+                                self._convert_to_uuid(detail["work"]),
+                                new_report.shift_report_id,
+                                detail["quantity"],
+                                session,
+                            ),
                             created_by=self._convert_to_uuid(created_by),
                             project_work=self._convert_to_uuid(detail["project_work"]),
                         )
@@ -352,6 +458,16 @@ class ShiftReportsManager(ShiftManager):
                         details_manager._sync_shift_report_materials(
                             session, detail, created_by
                         )
+                    AllowancesManager.reprice_percentages(
+                        session, shift_report_data["shift_report_id"]
+                    )
+
+                session.add_all(
+                    ShiftPlaceRelations(
+                        shift_report_id=new_report.shift_report_id, place_id=place_id
+                    )
+                    for place_id in place_ids
+                )
 
                 from app.adapters.shift_reports.lifecycle_notifications import notify_shift_event
                 notify_shift_event(session, new_report, "created", shift_report_data["created_by"], new_report.shift_report_id)
@@ -374,6 +490,8 @@ class ShiftReportsManager(ShiftManager):
         try:
             with self.session_scope() as session:
                 leave_check_date = data.pop("leave_check_date", None)
+                allowance_ids = data.pop("allowances", None)
+                allowance_leader = data.pop("allowance_project_leader", None)
                 operation = data.pop("lifecycle_operation", None)
                 actor_role = data.pop("lifecycle_actor_role", None)
                 record = (
@@ -384,6 +502,13 @@ class ShiftReportsManager(ShiftManager):
                 )
                 if not record:
                     return None
+                if allowance_ids is not None and allowance_leader is not None:
+                    ensure_leads_projects(
+                        session,
+                        {record.project, data.get("project") or record.project},
+                        allowance_leader,
+                        "Project leader can change allowances only on own specifications",
+                    )
                 if operation:
                     if record.leave_id is not None:
                         raise ShiftReportConflictError("Shift report linked to leave cannot be changed")
@@ -435,6 +560,7 @@ class ShiftReportsManager(ShiftManager):
                 data["updated_at"] = utc_epoch_milliseconds()
 
                 previous_project = record.project
+                previous_flags = (record.night_shift, record.extreme_conditions)
 
                 for field, value in data.items():
                     if value is not None:
@@ -455,6 +581,27 @@ class ShiftReportsManager(ShiftManager):
                     from app.adapters.shift_reports.lifecycle_notifications import notify_shift_event
                     notify_shift_event(session, record, "opened" if operation == "start" else "closed", data.get("updated_by"), uuid4())
                 session.flush()
+                moved = record.project != previous_project
+                # A move revalidates kept allowances against the destination specification.
+                if allowance_ids is not None or moved:
+                    AllowancesManager.replace_on_shift(
+                        session, record, allowance_ids, data["updated_by"], moved=moved
+                    )
+                if (
+                    record.night_shift or record.extreme_conditions
+                ) and AllowancesManager.has_allowances(session, record.shift_report_id):
+                    raise LegacyModifierConflictError()
+                # Repriced in this transaction, so a rejected edit leaves pay untouched.
+                # Catalog allowances never enter the lines: only legacy flags reprice them.
+                if previous_flags != (record.night_shift, record.extreme_conditions):
+                    ShiftReportsDetailsManager()._recalculate_details(
+                        session,
+                        record.shift_report_id,
+                        AllowancesManager.shift_percentages(record),
+                        record.user,
+                    )
+                    # Snapshots added above were priced from the pre-flag-change base.
+                    AllowancesManager.reprice_percentages(session, record.shift_report_id)
                 return record.to_dict()
         except ShiftReportConflictError:
             raise
@@ -803,19 +950,35 @@ class ShiftReportsDetailsManager(ShiftManager):
                 )
             )
 
+    @staticmethod
+    def _lock_shift(session, shift_report_id):
+        """Shift lock before any line write: percentage allowances read the whole base.
+
+        Taken first, so concurrent line writes and shift edits queue on it
+        instead of deadlocking on the FK key-share of inserted lines.
+        """
+        return (
+            session.query(ShiftReports)
+            .filter(ShiftReports.shift_report_id == shift_report_id)
+            .with_for_update()
+            .first()
+        )
+
     def add_shift_report_deatails(self, created_by, **data):
         try:
             with self.session_scope() as session:
+                self._lock_shift(session, self._convert_to_uuid(data["shift_report"]))
                 summ = self.count_summ(
                     self._convert_to_uuid(data["work"]),
                     self._convert_to_uuid(data["shift_report"]),
+                    data["quantity"],
                     session,
                 )
                 new_record = ShiftReportDetails(
                     shift_report=self._convert_to_uuid(data["shift_report"]),
                     work=self._convert_to_uuid(data["work"]),
                     quantity=data["quantity"],
-                    summ=summ * Decimal(data["quantity"]),
+                    summ=summ,
                     created_by=self._convert_to_uuid(created_by),
                     project_work=self._convert_to_uuid(data["project_work"]),
                 )
@@ -828,6 +991,9 @@ class ShiftReportsDetailsManager(ShiftManager):
                 self._sync_shift_report_materials(
                     session, new_record, created_by or new_record.created_by
                 )
+                AllowancesManager.reprice_percentages(
+                    session, self._convert_to_uuid(data["shift_report"])
+                )
                 return new_record.to_dict()
         except Exception as e:
             logger.error(
@@ -835,9 +1001,133 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             raise
 
-    def update_summ(
-        self, work_id, quantity, extreme_conditions, night_shift, session, user_id
+    def import_details(
+        self, session, shift_report_id, items, created_by, *, allow_signed, project_leader=None
     ):
+        """OK-178: add work lines with hand-entered consumption in the caller's transaction.
+
+        Only the submitted materials are written; norms are not applied. Returns
+        ``[(detail_id, [material_id, ...]), ...]`` in the order of ``items``.
+        """
+        shift = self._lock_shift(session, shift_report_id)
+        if shift is None:
+            raise ShiftReportNotFoundError("Shift report not found")
+        if shift.leave_id is not None:
+            raise ShiftReportConflictError("Shift report linked to leave cannot be changed")
+        if shift.deleted:
+            raise ShiftReportConflictError("Deleted shift report cannot be changed")
+        if shift.signed and not allow_signed:
+            raise ShiftReportForbiddenError("User cannot edit signed shift report")
+        if project_leader is not None:
+            ensure_leads_projects(
+                session,
+                {shift.project},
+                project_leader,
+                "Project leader can import only into shifts of own specifications",
+            )
+
+        # FOR SHARE, as material links do: a concurrent delete of the work waits.
+        works = {
+            work.project_work_id: work
+            for work in session.query(ProjectWorks)
+            .filter(ProjectWorks.project_work_id.in_({i.project_work for i in items}))
+            .with_for_update(read=True)
+        }
+        materials = {
+            material.project_material_id: material
+            for material in session.query(ProjectMaterials)
+            .options(
+                joinedload(ProjectMaterials.materials).joinedload(
+                    Materials.measurement_unit_ref
+                )
+            )
+            .filter(
+                ProjectMaterials.project_material_id.in_(
+                    {m.project_material for i in items for m in i.materials}
+                )
+            )
+            .with_for_update(of=ProjectMaterials, read=True, key_share=True)
+        }
+        for index, item in enumerate(items):
+            work = works.get(item.project_work)
+            if work is None:
+                raise ShiftReportValidationError(f"items[{index}]: project work not found")
+            if work.project != shift.project:
+                raise ShiftReportValidationError(
+                    f"items[{index}]: project work belongs to another specification"
+                )
+            for material_item in item.materials:
+                material = materials.get(material_item.project_material)
+                if material is None:
+                    raise ShiftReportValidationError(
+                        f"items[{index}]: project material {material_item.project_material} not found"
+                    )
+                if material.project != shift.project:
+                    raise ShiftReportValidationError(
+                        f"items[{index}]: project material {material.project_material_id} "
+                        "belongs to another specification"
+                    )
+                if material.project_work != work.project_work_id:
+                    raise ShiftReportValidationError(
+                        f"items[{index}]: project material {material.project_material_id} "
+                        "is not linked to the project work"
+                    )
+
+        category = session.query(Users.category).filter(Users.user_id == shift.user).scalar()
+        unavailable = {
+            work_id
+            for (work_id,) in session.query(WorkPrices.work).filter(
+                WorkPrices.work.in_({work.work for work in works.values()}),
+                WorkPrices.category == category,
+                WorkPrices.deleted.is_(False),
+                WorkPrices.price == UNAVAILABLE_WORK_PRICE,
+            )
+        }
+        if unavailable:
+            raise ShiftReportWorkUnavailableError(unavailable)
+
+        result = []
+        for index, item in enumerate(items):
+            work = works[item.project_work]
+            detail = ShiftReportDetails(
+                shift_report_detail_id=uuid4(),
+                shift_report=shift_report_id,
+                project_work=work.project_work_id,
+                work=work.work,
+                quantity=item.quantity,
+                # shortcut: prices one line at a time (3 queries), fine for a few items per request.
+                summ=self.count_summ(work.work, shift_report_id, item.quantity, session),
+                created_by=created_by,
+                manual_materials=True,
+            )
+            session.add(detail)
+            material_ids = []
+            for material_item in item.materials:
+                material = materials[material_item.project_material]
+                unit = material.materials.measurement_unit_ref if material.materials else None
+                try:
+                    quantity = normalize_material_quantity(
+                        material_item.quantity, unit.name if unit else None
+                    )
+                except ShiftReportMaterialValidationError as error:
+                    raise ShiftReportValidationError(f"items[{index}]: {error}") from error
+                record = ShiftReportMaterials(
+                    shift_report_material_id=uuid4(),
+                    shift_report=shift_report_id,
+                    project_material=material.project_material_id,
+                    quantity=quantity,
+                    shift_report_detail=detail.shift_report_detail_id,
+                    created_by=created_by,
+                )
+                session.add(record)
+                material_ids.append(record.shift_report_material_id)
+            result.append((detail.shift_report_detail_id, material_ids))
+        session.flush()
+        # Once for the whole request: the final base prices percentage allowances.
+        AllowancesManager.reprice_percentages(session, shift_report_id)
+        return result
+
+    def update_summ(self, work_id, quantity, percentages, session, user_id):
         """Пересчитывает сумму для конкретной работы.
 
         Возвращает `None`, если цена для категории равна `-1` (работа
@@ -846,9 +1136,7 @@ class ShiftReportsDetailsManager(ShiftManager):
         """
         logger.debug(
             f"[DEBUG] Входные данные: work_id={work_id}, quantity={quantity}, "
-            f"extreme_conditions={extreme_conditions}, night_shift={
-                night_shift
-            }, user_id={user_id}"
+            f"percentages={percentages}, user_id={user_id}"
         )
 
         # Преобразуем ID к UUID, если это строка
@@ -871,13 +1159,9 @@ class ShiftReportsDetailsManager(ShiftManager):
         )
 
         # Получаем цену работы
-        work_price = (
-            session.query(WorkPrices)
-            .filter(WorkPrices.work == work_id, WorkPrices.category == user.category)
-            .first()
-        )
+        resolved = self._resolve_price(session, work_id, user.category)
 
-        if not work_price:
+        if resolved.status is PriceResolution.MISSING:
             logger.warning(
                 f"[WARNING] Цена работы для work_id {work_id} и категории {
                     user.category
@@ -885,10 +1169,10 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             return Decimal(0)
 
-        price = work_price.price
+        price = resolved.price
         logger.debug(f"[DEBUG] Найдена цена работы: {price}")
 
-        if is_unavailable_work_price(price):
+        if resolved.status is PriceResolution.UNAVAILABLE:
             logger.warning(
                 f"[WARNING] Работа {work_id} недоступна для категории {
                     user.category
@@ -896,21 +1180,7 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             return None
 
-        # Инициализируем сумму
-        summ = price or Decimal(0)
-        logger.debug(f"[DEBUG] Базовая сумма: {summ}")
-
-        # Применяем коэффициенты
-        if extreme_conditions:
-            logger.debug("[DEBUG] Extreme conditions применяются (увеличение на 25%)")
-            summ += price * Decimal("0.25")
-
-        if night_shift:
-            logger.debug("[DEBUG] Night shift применяется (увеличение на 25%)")
-            summ += price * Decimal("0.25")
-
-        # Итоговая сумма
-        total_summ = summ * Decimal(quantity)
+        total_summ = detail_payroll(price, quantity, percentages)
         logger.debug(
             f"[DEBUG] Итоговая сумма (с учетом количества {quantity}): {total_summ}"
         )
@@ -944,12 +1214,8 @@ class ShiftReportsDetailsManager(ShiftManager):
                     )
                     return None
 
-                # Получаем shift_report
-                shift_report = (
-                    session.query(ShiftReports)
-                    .filter(ShiftReports.shift_report_id == detail.shift_report)
-                    .first()
-                )
+                # Получаем shift_report (под блокировкой: пересчёт процентных надбавок)
+                shift_report = self._lock_shift(session, detail.shift_report)
 
                 if not shift_report:
                     logger.warning(
@@ -971,8 +1237,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                 new_summ = self.update_summ(
                     detail.work,
                     detail.quantity,
-                    shift_report.extreme_conditions,
-                    shift_report.night_shift,
+                    AllowancesManager.shift_percentages(shift_report),
                     session,
                     shift_report.user,
                 )
@@ -984,7 +1249,19 @@ class ShiftReportsDetailsManager(ShiftManager):
                     # first; raising here rolls the session back as well.
                     raise ShiftReportWorkUnavailableError([detail.work])
 
-                self._sync_shift_report_materials(session, detail, detail.created_by)
+                if detail.manual_materials:
+                    # OK-178: hand-entered consumption is kept as is, but must
+                    # still match the detail's project_work.
+                    for material in detail.shift_report_materials:
+                        try:
+                            validate_shift_material_record(session, material)
+                        except ShiftReportMaterialValidationError as error:
+                            raise ShiftReportConflictError(str(error)) from error
+                else:
+                    self._sync_shift_report_materials(
+                        session, detail, detail.created_by
+                    )
+                AllowancesManager.reprice_percentages(session, detail.shift_report)
                 session.commit()
                 logger.info(
                     f"[INFO] Обновлены данные для shift_report_detail {
@@ -1011,6 +1288,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                 )
                 if not record:
                     return None
+                self._lock_shift(session, record.shift_report)
 
                 session.query(ShiftReportMaterials).filter(
                     ShiftReportMaterials.shift_report_detail
@@ -1018,6 +1296,7 @@ class ShiftReportsDetailsManager(ShiftManager):
                 ).delete(synchronize_session=False)
                 session.delete(record)
                 session.flush()
+                AllowancesManager.reprice_percentages(session, record.shift_report)
                 return record.to_dict()
         except Exception as e:
             logger.error(
@@ -1026,73 +1305,17 @@ class ShiftReportsDetailsManager(ShiftManager):
             )
             raise
 
-    def recalculate_by_conditions(
-        self, shift_report_id, extreme_conditions, night_shift, user
-    ):
-        """Пересчитывает сумму (summ) для всех записей
-        в ShiftReportDetails, если изменились условия"""
-
-        shift_report_id = self._convert_to_uuid(shift_report_id)
-        user = self._convert_to_uuid(user)
-
-        with self.session_scope() as session:
-            try:
-                logger.debug(
-                    f"[DEBUG] Начало пересчёта для shift_report_id={shift_report_id}, "
-                    f"extreme_conditions={extreme_conditions}, night_shift={
-                        night_shift
-                    }, user={user}"
-                )
-
-                details = (
-                    session.query(ShiftReportDetails)
-                    .filter(ShiftReportDetails.shift_report == shift_report_id)
-                    .all()
-                )
-
-                logger.debug(f"[DEBUG] Найдено {len(details)} записей для пересчёта")
-
-                if not details:
-                    logger.warning(
-                        f"[WARNING] Нет записей в ShiftReportDetails для shift_report_id={
-                            shift_report_id
-                        }"
-                    )
-                    return
-
-                for detail in details:
-                    logger.debug(
-                        f"[DEBUG] Пересчёт для detail_id={
-                            detail.shift_report_detail_id
-                        }, "
-                        f"work={detail.work}, quantity={detail.quantity}"
-                    )
-
-                    new_summ = self.update_summ(
-                        detail.work,
-                        detail.quantity,
-                        extreme_conditions,
-                        night_shift,
-                        session,
-                        user,
-                    )
-
-                    if new_summ is None:
-                        # Цена `-1`: сохранённое начисление не меняется
-                        continue
-                    logger.debug(
-                        f"[DEBUG] Новая сумма: {new_summ} (было {detail.summ})"
-                    )
-                    detail.summ = new_summ  # Обновляем сумму
-
-                session.commit()  # Фиксируем изменения
-                logger.info(f"[INFO] Обновлены суммы для ShiftReport {shift_report_id}")
-
-            except Exception as e:
-                logger.error(
-                    f"[ERROR] Ошибка при пересчете суммы для ShiftReport {
-                        shift_report_id
-                    }: {e}",
-                    extra={"login": "database"},
-                )
-                raise
+    def _recalculate_details(self, session, shift_report_id, percentages, user):
+        """Reprice every work line of the shift with the given percentages."""
+        details = (
+            session.query(ShiftReportDetails)
+            .filter(ShiftReportDetails.shift_report == shift_report_id)
+            .all()
+        )
+        for detail in details:
+            new_summ = self.update_summ(
+                detail.work, detail.quantity, percentages, session, user
+            )
+            if new_summ is not None:  # Цена `-1`: сохранённое начисление не меняется
+                detail.summ = new_summ
+        session.flush()

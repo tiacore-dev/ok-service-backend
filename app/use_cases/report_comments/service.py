@@ -8,6 +8,7 @@ from app.adapters.report_comments.cleanup import (
     comment_attachment_cleanup,
     delete_s3_objects,
 )
+from app.adapters.report_comments.notifications import notify_comment_created
 from app.database import db_globals
 from app.database.models import (
     AcceptanceCommentAttachments,
@@ -186,6 +187,17 @@ class ReportCommentService:
                 }
             )
             session.add(item)
+            session.flush()
+            notify_comment_created(
+                session,
+                kind,
+                parent,
+                item.shift_report_comment_id
+                if kind == "shift"
+                else item.acceptance_comment_id,
+                actor,
+                lambda user_id: self._can_receive(session, kind, parent, user_id),
+            )
             session.commit()
             session.refresh(item)
             return self._serialize(session, kind, item)
@@ -194,6 +206,12 @@ class ReportCommentService:
             raise
         finally:
             session.close()
+
+    def _can_receive(self, session, kind: str, parent, user_id: UUID) -> bool:
+        user = session.get(Users, user_id)
+        return user is not None and self._allowed(
+            session, kind, parent, CommentActor(user_id, str(user.role))
+        )
 
     def edit(self, kind: str, comment_id: UUID, actor: CommentActor, text_value: str):
         if not text_value.strip():

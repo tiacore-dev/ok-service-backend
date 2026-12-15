@@ -53,6 +53,8 @@ def project_material_entity_to_response(
         "project_material_name": project_material.project_material_name,
         "project": str(project_material.project),
         "material": str(project_material.material),
+        "material_name": project_material.material_name,
+        "measurement_unit": project_material.measurement_unit,
         "quantity": float(project_material.quantity),
         "price": (
             float(project_material.price)

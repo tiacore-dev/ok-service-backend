@@ -8,6 +8,7 @@ from marshmallow import (
     validates_schema,
 )
 
+from app.schemas.shift_report_material_schemas import validate_positive_quantity
 from app.schemas.validators import (
     validate_project_exists,
     validate_project_work_exists,
@@ -81,6 +82,21 @@ class ShiftReportCreateSchema(Schema):
 
     details = fields.List(fields.Nested(ShiftReportDetailSchema), required=False)
 
+    # Omitted and [] both mean no places; null is rejected like other lists.
+    places = fields.List(fields.UUID(), required=False)
+    # OK-161: catalog allowances; duplicates are ignored.
+    allowances = fields.List(fields.UUID(), required=False)
+    # Automatic (employee period) allowances not to apply; unknown ids are no-ops.
+    excluded_allowances = fields.List(fields.UUID(), required=False)
+
+    @validates_schema
+    def validate_excluded_allowances(self, data, **kwargs):
+        if set(data.get("allowances") or ()) & set(data.get("excluded_allowances") or ()):
+            raise ValidationError(
+                "An allowance cannot be both selected and excluded.",
+                "excluded_allowances",
+            )
+
     @validates("date")
     def validate_date(self, value):
         """Проверяем, что дата — корректный Unix timestamp"""
@@ -146,6 +162,8 @@ class ShiftReportEditSchema(Schema):
     short_shift = fields.Boolean(required=False)
     deleted = fields.Boolean(required=False, allow_none=True)
     comment = fields.String(required=False, allow_none=True)
+    # Omitted keeps the saved allowances; a list replaces them, [] removes all.
+    allowances = fields.List(fields.UUID(), required=False)
 
     @validates_schema
     def validate_date_range(self, data, **kwargs):
@@ -234,3 +252,31 @@ class ShiftReportFilterSchema(Schema):
 
             data[field_name] = [str(val).strip() for val in values if str(val).strip()]
         return data
+
+
+class ShiftReportImportMaterialSchema(Schema):
+    """OK-178: actual consumption of one project material row."""
+
+    project_material = fields.UUID(required=True)
+    quantity = fields.Float(required=True, validate=[validate_positive_quantity])
+
+
+class ShiftReportImportItemSchema(Schema):
+    """OK-178: one completed work and only the materials actually used for it."""
+
+    project_work = fields.UUID(required=True)
+    quantity = fields.Float(required=True, validate=[validate_positive_quantity])
+    materials = fields.List(
+        fields.Nested(ShiftReportImportMaterialSchema), load_default=list
+    )
+
+
+class ShiftReportImportSchema(Schema):
+    """OK-178: `POST /shift_reports/import`. Unknown keys are rejected (RAISE)."""
+
+    shift_report = fields.UUID(required=True)
+    items = fields.List(
+        fields.Nested(ShiftReportImportItemSchema),
+        required=True,
+        validate=validate.Length(min=1),
+    )

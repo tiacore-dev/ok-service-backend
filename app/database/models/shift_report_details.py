@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import UUID, BigInteger, Column, ForeignKey, Numeric
+from sqlalchemy import UUID, BigInteger, Boolean, Column, ForeignKey, Numeric, false
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import text
 
@@ -33,6 +33,10 @@ class ShiftReportDetails(Base):
         nullable=False,
     )
     created_by = Column(UUID, ForeignKey("users.user_id"), nullable=False)
+    # OK-178: consumption was entered by hand; detail edits never regenerate it from norms.
+    manual_materials = Column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     shift_reports = relationship("ShiftReports", back_populates="shift_report_details")
     works = relationship("Works", back_populates="shift_report_details")

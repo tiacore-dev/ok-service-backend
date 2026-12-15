@@ -1,7 +1,8 @@
 import logging
 from decimal import Decimal
 
-from sqlalchemy import inspect
+from sqlalchemy import bindparam, inspect, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.database.managers.abstract_manager import BaseDBManager
@@ -9,7 +10,9 @@ from app.database.managers.project_material_matching import validate_shift_mater
 from app.database.models import (
     Acceptances,
     AcceptanceStatusHistory,
+    MaterialCategories,
     Materials,
+    MeasurementUnits,
     Objects,
     ProjectMaterials,
     Projects,
@@ -21,16 +24,228 @@ from app.database.models import (
 )
 from app.domain.project_materials.policies import (
     ensure_project_material_identity_unchanged,
+    ensure_project_work_in_project,
 )
+from app.domain.material_categories import (
+    MaterialCategoryNotEmptyError,
+    ensure_valid_parent,
+)
+from app.domain.materials import MaterialValidationError
 from app.domain.work_acceptance_relations import WorkAcceptanceQuantityExceededError
 
 logger = logging.getLogger("ok_service")
+
+# Root-first path of every requested category. The ``visited`` array stops the
+# walk on a repeated id, so corrupted cyclic data still terminates.
+def _category_paths_sql(table, pk):
+    # table/pk are module constants, never user input.
+    return text(
+        f"""
+        WITH RECURSIVE lineage(start_id, category_id, name, parent_id, depth, visited) AS (
+            SELECT c.{pk}, c.{pk}, c.name, c.parent_id, 0, ARRAY[c.{pk}]
+            FROM {table} c
+            WHERE c.{pk} = ANY(:ids)
+            UNION ALL
+            SELECT l.start_id, p.{pk}, p.name, p.parent_id, l.depth + 1,
+                   l.visited || p.{pk}
+            FROM lineage l
+            JOIN {table} p ON p.{pk} = l.parent_id
+            WHERE p.{pk} <> ALL(l.visited)
+        )
+        SELECT start_id, category_id, name FROM lineage ORDER BY start_id, depth DESC
+        """
+    ).bindparams(bindparam("ids", type_=ARRAY(UUID(as_uuid=True))))
+
+
+_CATEGORY_PATHS_SQL = _category_paths_sql("material_categories", "material_category_id")
+_WORK_CATEGORY_PATHS_SQL = _category_paths_sql("work_categories", "work_category_id")
+
+
+def _category_paths(session, sql, category_ids):
+    ids = list({item for item in category_ids if item is not None})
+    if not ids:
+        return {}
+    paths = {}
+    for start_id, category_id, name in session.execute(sql, {"ids": ids}):
+        paths.setdefault(start_id, []).append((category_id, name))
+    return paths
+
+
+def material_category_paths(session, category_ids):
+    """Map each category id to its root-first ``[(id, name), ...]`` path in one query."""
+    return _category_paths(session, _CATEGORY_PATHS_SQL, category_ids)
+
+
+def work_category_paths(session, category_ids):
+    """Same as ``material_category_paths`` for the work category tree."""
+    return _category_paths(session, _WORK_CATEGORY_PATHS_SQL, category_ids)
+
+
+def lock_material_category_tree(session):
+    """Serialize every check-then-write on the category tree and on material
+    assignment, so opposing moves and delete-vs-assign races cannot interleave.
+    Released at commit/rollback."""
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": "material_categories:tree"},
+    )
+
+
+def _ensure_assignable_category(session, category_id):
+    if category_id is None:
+        return
+    lock_material_category_tree(session)
+    deleted = (
+        session.query(MaterialCategories.deleted)
+        .filter(MaterialCategories.material_category_id == category_id)
+        .scalar()
+    )
+    if deleted is None:
+        raise MaterialValidationError("Material category not found.")
+    if deleted:
+        raise MaterialValidationError("Material category is deleted.")
 
 
 class MaterialsManager(BaseDBManager):
     @property
     def model(self):
         return Materials
+
+    def _sort_column(self, sort_by):
+        if sort_by != "measurement_unit":
+            return super()._sort_column(sort_by)
+        # Sort by unit name, not FK id; no unit gives NULL (PostgreSQL: last asc, first desc).
+        return (
+            select(MeasurementUnits.name)
+            .where(MeasurementUnits.measurement_unit_id == Materials.measurement_unit)
+            .scalar_subquery()
+        )
+
+    def add(self, **kwargs):
+        with self.session_scope() as session:
+            _ensure_assignable_category(session, kwargs.get("category_id"))
+            record = Materials(**kwargs)
+            session.add(record)
+            session.flush()
+            return record.to_dict()
+
+    def update(self, record_id, **kwargs):
+        # category_id=None means "unassign"; other None values mean "keep".
+        fields = {
+            key: value
+            for key, value in kwargs.items()
+            if value is not None or key == "category_id"
+        }
+        with self.session_scope() as session:
+            record = session.get(Materials, record_id)
+            if record is None:
+                return None
+            if fields.get("category_id") not in (None, record.category_id):
+                _ensure_assignable_category(session, fields["category_id"])
+            for key, value in fields.items():
+                setattr(record, key, value)
+            session.flush()
+            return record.to_dict()
+
+    def get_names_and_units(self, material_ids):
+        """Map catalog material id to (name, unit name) in one query, soft-deleted included."""
+        ids = list(set(material_ids))
+        if not ids:
+            return {}
+        with self.session_scope() as session:
+            rows = (
+                session.query(Materials.material_id, Materials.name, MeasurementUnits.name)
+                .outerjoin(
+                    MeasurementUnits,
+                    MeasurementUnits.measurement_unit_id == Materials.measurement_unit,
+                )
+                .filter(Materials.material_id.in_(ids))
+                .all()
+            )
+            return {material_id: (name, unit) for material_id, name, unit in rows}
+
+
+class MaterialCategoriesManager(BaseDBManager):
+    @property
+    def model(self):
+        return MaterialCategories
+
+    def get_paths(self, category_ids):
+        with self.session_scope() as session:
+            return material_category_paths(session, category_ids)
+
+    @staticmethod
+    def _check_parent(session, category_id, parent_id):
+        parent_deleted = (
+            session.query(MaterialCategories.deleted)
+            .filter(MaterialCategories.material_category_id == parent_id)
+            .scalar()
+        )
+        lineage = material_category_paths(session, [parent_id]).get(parent_id, [])
+        ensure_valid_parent(
+            category_id, parent_id, parent_deleted, [item for item, _ in lineage]
+        )
+
+    def add_category(self, **kwargs):
+        with self.session_scope() as session:
+            lock_material_category_tree(session)
+            if kwargs.get("parent_id") is not None:
+                self._check_parent(
+                    session, kwargs["material_category_id"], kwargs["parent_id"]
+                )
+            record = MaterialCategories(**kwargs)
+            session.add(record)
+            session.flush()
+            return record.to_dict()
+
+    def update_category(self, record_id, *, name=None, parent_id=None, move=False):
+        """Rename and/or move; ``move`` with ``parent_id=None`` moves to the root."""
+        with self.session_scope() as session:
+            lock_material_category_tree(session)
+            record = session.get(MaterialCategories, record_id)
+            if record is None:
+                return None
+            if move and parent_id is not None and parent_id != record.parent_id:
+                self._check_parent(session, record_id, parent_id)
+            if name is not None:
+                record.name = name
+            if move:
+                record.parent_id = parent_id
+            session.flush()
+            return record.to_dict()
+
+    def delete_category(self, record_id, *, hard):
+        """Soft or hard delete an empty category; soft-deleted children and
+        materials still count, because they keep referencing the category."""
+        with self.session_scope() as session:
+            lock_material_category_tree(session)
+            record = session.get(MaterialCategories, record_id)
+            if record is None:
+                return None
+            blockers = []
+            if session.query(
+                session.query(MaterialCategories)
+                .filter(MaterialCategories.parent_id == record_id)
+                .exists()
+            ).scalar():
+                blockers.append("child categories")
+            if session.query(
+                session.query(Materials).filter(Materials.category_id == record_id).exists()
+            ).scalar():
+                blockers.append("materials")
+            if blockers:
+                raise MaterialCategoryNotEmptyError(
+                    f"Material category is not empty: it has {' and '.join(blockers)}. "
+                    "Move them to another category first."
+                )
+            result = record.to_dict()
+            if hard:
+                session.delete(record)
+            else:
+                record.deleted = True
+                result["deleted"] = True
+            session.flush()
+            return result
 
 
 class WorkMaterialRelationsManager(BaseDBManager):
@@ -39,10 +254,31 @@ class WorkMaterialRelationsManager(BaseDBManager):
         return WorkMaterialRelations
 
 
+def _lock_linked_project_work(session, project, project_work, *, lock=True):
+    """FOR SHARE makes a concurrent work delete wait, or see this link."""
+    if project_work is None:
+        return
+    query = session.query(ProjectWorks.project).filter(
+        ProjectWorks.project_work_id == project_work
+    )
+    owner = (query.with_for_update(read=True) if lock else query).scalar()
+    ensure_project_work_in_project(owner, project)
+
+
 class ProjectMaterialsManager(BaseDBManager):
     @property
     def model(self):
         return ProjectMaterials
+
+    def add(self, **kwargs):
+        with self.session_scope() as session:
+            _lock_linked_project_work(
+                session, kwargs.get("project"), kwargs.get("project_work")
+            )
+            record = ProjectMaterials(**kwargs)
+            session.add(record)
+            session.flush()
+            return record.to_dict()
 
     def delete(self, record_id):
         # Preserve the original IntegrityError for the web layer's 409 mapping.
@@ -88,6 +324,17 @@ class ProjectMaterialsManager(BaseDBManager):
             ensure_project_material_identity_unchanged(
                 used=used, current_identity=current_identity, target_identity=target_identity
             )
+            target_project, _, target_work = target_identity
+            # Compare as text: record holds UUIDs, callers may pass strings.
+            if str(record.project_work) != str(target_work):
+                _lock_linked_project_work(session, target_project, target_work)
+            elif str(record.project) != str(target_project):
+                # Same work, already linked: delete sees the link, and the work's
+                # material sync waits on this row. FOR SHARE here would invert the
+                # work -> material lock order and deadlock with that sync.
+                _lock_linked_project_work(
+                    session, target_project, target_work, lock=False
+                )
             for key, value in filtered_kwargs.items():
                 setattr(record, key, value)
                 flag_modified(record, key)

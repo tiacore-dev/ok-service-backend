@@ -87,6 +87,7 @@ from .models import (
     project_material_stats_model,
     project_model,
     project_msg_model,
+    project_payroll_model,
     project_response,
     project_stats_model,
     project_stats_response,
@@ -109,6 +110,7 @@ project_ns.models[project_model.name] = project_model
 project_ns.models[project_view_model.name] = project_view_model
 project_ns.models[project_stats_model.name] = project_stats_model
 project_ns.models[project_material_stats_model.name] = project_material_stats_model
+project_ns.models[project_payroll_model.name] = project_payroll_model
 project_ns.models[project_stats_response.name] = project_stats_response
 project_ns.models[project_status_model.name] = project_status_model
 project_ns.models[project_status_item_model.name] = project_status_item_model
@@ -672,7 +674,9 @@ class ProjectEdit(Resource):
                 request.get_json(silent=True), "Request body is required"
             )
             data = cast(ProjectEditPayload, schema.load(raw_payload))
-            if not any(value is not None for value in data.values()):
+            if "payroll_plan" not in data and not any(
+                value is not None for value in data.values()
+            ):
                 raise ValueError("No data provided for update")
             new_object = get_optional_uuid(data, "object")
             if new_object is not None:
@@ -692,6 +696,7 @@ class ProjectEdit(Resource):
                         data, "extreme_conditions_available"
                     ),
                     payroll_plan=data.get("payroll_plan"),
+                    payroll_plan_provided="payroll_plan" in data,
                     deleted=get_optional_bool(data, "deleted"),
                 ),
                 _actor(current_user),

@@ -22,5 +22,6 @@ class CreateMaterialUseCase:
             created_by=command.created_by,
             created_at=utc_epoch_milliseconds(),
             deleted=False,
+            category_id=command.category_id,
         )
         return self.repository.create_material(material)

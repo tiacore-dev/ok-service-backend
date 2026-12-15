@@ -1,5 +1,6 @@
 from flask_restx import Model, fields, reqparse
 from app.routes.models._crud_helpers import crud_models
+from app.routes.models.catalog_ref_models import work_info_model
 from app.schemas.work_acceptance_relation_schemas import (
     WorkAcceptanceRelationBulkCreateSchema,
     WorkAcceptanceRelationBulkDeleteSchema,
@@ -17,6 +18,7 @@ work_acceptance_relation_bulk_delete_model = generate_swagger_model(WorkAcceptan
 work_acceptance_relation_model = Model("WorkAcceptanceRelation", {
     "id": fields.String(required=True), "acceptance_id": fields.String(required=True),
     "work_id": fields.String(required=True), "quantity": fields.Float(required=True),
+    "work_info": fields.Nested(work_info_model, allow_null=True, description="Current catalog work, or null"),
 })
 work_acceptance_relation_msg_model = Model("WorkAcceptanceRelationMessage", {
     "msg": fields.String(required=True), "id": fields.String(), "code": fields.String(),

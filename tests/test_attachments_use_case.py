@@ -28,6 +28,7 @@ class FakeRepository(AttachmentRepository):
             raise RuntimeError("database failed")
         self.created_target = (target_type, target_id)
         self.attachments.extend(attachments)
+        return attachments
 
     def list_attachments(self, target_type, target_id):
         return list(self.attachments)

@@ -12,5 +12,6 @@ from .ports import MaterialRepository
 class ListMaterialsUseCase:
     repository: MaterialRepository
 
-    def execute(self, query: MaterialListQuery) -> list[Material]:
-        return self.repository.list_materials(query)
+    def execute(self, query: MaterialListQuery) -> tuple[int, list[Material]]:
+        """Return the total matching count (before offset/limit) and the page."""
+        return self.repository.count_materials(query), self.repository.list_materials(query)

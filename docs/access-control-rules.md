@@ -38,6 +38,20 @@
 `METHOD /route` должны соответствовать Flask rule. Без этого API-key запросы к
 endpoint будут получать `403`.
 
+### Bootstrap-администратор
+
+При каждом старте приложения `set_admin()` (`app/utils/db_setting_tables.py`)
+работает с пользователем `login="admin"`:
+
+- если его нет — создаёт с паролем из `PASSWORD` в `.env`;
+- если есть — сверяет пароль с `PASSWORD` и перехеширует только при
+  расхождении. `user_id`, роль и связи не меняются, другие пользователи
+  не затрагиваются.
+
+Пустой `PASSWORD` — bootstrap пропускается. Одновременный старт нескольких
+воркеров сериализуется advisory-локом `bootstrap:admin`. Пароль и хэш не
+логируются.
+
 ### `admin_required`
 
 Используется для операций, доступных только администратору.
@@ -96,6 +110,59 @@ endpoint будут получать `403`.
 этих ролей. Обычный пользователь может редактировать только свой неподписанный
 отчёт; запрет изменения отчёта, связанного с отсутствием (`leave_id`), сохраняется.
 Правила передачи `short_shift` при создании отчёта не изменяются.
+
+### Надбавки (OK-161)
+
+| Действие | admin | manager | project-leader | user |
+|---|---|---|---|---|
+| `POST /allowances/add`, `PATCH /allowances/{id}/edit` (вкл. `is_active`, `is_default`) | да | да | да | 403 |
+| `GET /allowances/{id}/view`, `GET /allowances/all` (любые фильтры) | да | да | да | 403 |
+| `PATCH /allowances/project/{id}/edit`, `GET /allowances/all?project_id=` | да | да | своя спецификация, иначе 403 | 403 |
+| `GET /allowances/all?available_for_project_id=` | да | да | да | 403 |
+| `allowances`/`excluded_allowances` в `POST /shift_reports/add`, `add-bulk`, `PATCH .../edit` | да | да | спецификация смены своя, иначе 403 | 403 |
+| надбавки в `GET /shift_reports/{id}/view` | да | да | своя спецификация, иначе поля `null` | своя смена |
+
+Справочник глобальный, владение не проверяется. «Своя спецификация» —
+`projects.project_leader` = текущий пользователь. Права API-ключей
+`allowances-*` зарегистрированы и никому не выданы; ключ с правом действует
+как `admin`. Подробно: [allowances.md](./allowances.md).
+
+### Массовое создание смен (OK-156) и импорт в смену (OK-178/OK-180)
+
+`POST /shift_reports/add-bulk`: `admin`, `manager`, `project-leader` только
+своей спецификации; иначе `403` до любой записи. `POST /shift_reports/import`:
+`admin`, `manager`, `project-leader` только в смены своих спецификаций,
+`user` — только в свою смену. Повтор с `Idempotency-Key` проверяет текущие
+права. Подробно: [shift-report-bulk-create.md](./shift-report-bulk-create.md),
+[shift-report-import.md](./shift-report-import.md).
+
+### Связи работ и материалов справочника
+
+`POST /work_material_relations/add` — `admin` и `manager`. Правка и удаление
+(`PATCH .../edit`, `DELETE .../delete/hard`) пока только `admin`: матрица их
+не описывает, правило не менялось.
+
+### Надбавки сотрудникам на период (OK-162)
+
+| Действие | admin | manager | project-leader | user | API-ключ |
+|---|---|---|---|---|---|
+| `POST /employee_allowances/add` | да | да | да | 403 | `employee-allowances-create` |
+| `GET /employee_allowances/{id}/view` | да | да | да | 403 | `employee-allowances-view` |
+| `GET /employee_allowances/all` | да | да | да | 403 | `employee-allowances-list` |
+| `PATCH /employee_allowances/{id}/edit` | да | да | да | 403 | `employee-allowances-edit` |
+| `PATCH /employee_allowances/{id}/cancel` | да | да | да | 403 | `employee-allowances-cancel` |
+
+Декоратор `admin_manager_or_project_leader_required`. Ограничений
+видимости сотрудников по ролям в сервисе нет (`/users/*` читает любой
+авторизованный), поэтому назначения любого сотрудника доступны всем трём
+ролям; новой модели владения нет. Отмена — логическая (`cancelled = true`),
+удаления нет. Права на справочник и доступность — см. OK-161 выше.
+
+Права API-ключей — по одному на маршрут, зарегистрированы и никому не
+выданы. Автоматическое применение надбавки при создании смены не требует
+прав и не даёт права выбирать надбавки вручную: поле `allowances` смены
+по-прежнему только для `admin`, `manager`, `project-leader`. Права на
+создание и правку смен не менялись.
 
 ### Материалы project
 

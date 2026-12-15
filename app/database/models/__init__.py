@@ -1,3 +1,7 @@
+from .allowances import Allowances as Allowances
+from .allowances import EmployeeAllowances as EmployeeAllowances
+from .allowances import ProjectAllowances as ProjectAllowances
+from .allowances import ShiftReportAllowances as ShiftReportAllowances
 from .api_keys import ApiKeys as ApiKeys
 from .templates import Templates as Templates
 from .attachments import Attachments as Attachments
@@ -19,6 +23,7 @@ from .key_permission_type_relations import (
 from .leaves import AbsenceReason as AbsenceReason
 from .leaves import Leaves as Leaves
 from .logs import Logs as Logs
+from .material_categories import MaterialCategories as MaterialCategories
 from .materials import Materials as Materials
 from .measurement_units import MeasurementUnits as MeasurementUnits
 from .object_statuses import ObjectStatuses as ObjectStatuses
@@ -40,7 +45,11 @@ from .shift_report_materials import (
 from .shift_standards import ShiftStandards as ShiftStandards
 from .notifications import Notifications as Notifications
 from .notifications import NotificationRecipients as NotificationRecipients
+from .notifications import NotificationMailings as NotificationMailings
 from .shift_place_relations import ShiftPlaceRelations as ShiftPlaceRelations
+from .shift_report_create_requests import (
+    ShiftReportCreateRequests as ShiftReportCreateRequests,
+)
 from .subscriptions import Subscriptions as Subscriptions
 from .system_settings import SystemSettings as SystemSettings
 from .user import Users as Users

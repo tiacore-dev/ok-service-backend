@@ -16,7 +16,10 @@ class Works(Base):
     )
     name = Column(String, nullable=False)
     category = Column(
-        UUID, ForeignKey("work_categories.work_category_id"), nullable=True
+        UUID,
+        ForeignKey("work_categories.work_category_id"),
+        nullable=True,
+        index=True,
     )
     measurement_unit = Column(
         UUID(as_uuid=True), ForeignKey("measurement_units.measurement_unit_id"), nullable=True

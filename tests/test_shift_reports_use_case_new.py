@@ -87,6 +87,12 @@ class _FakeRepository:
         self.created_command = command
         return self.current
 
+    def create_shift_reports(self, commands, idempotency=None):
+        return [self.create_shift_report(item).shift_report_id for item in commands]
+
+    def find_created_shift_reports(self, idempotency):
+        return None
+
     def list_shift_reports(self, **filters):
         self.listed_filters = filters
         return 1, [self.current]
@@ -105,6 +111,12 @@ class _FakeRepository:
         return 0
 
     def get_project_stats(self, project_id):
+        return {}
+
+    def get_shift_allowances(self, shift_report_ids):
+        return {}
+
+    def get_allowance_sums(self, shift_report_ids):
         return {}
 
     def get_shift_report_detail(self, shift_report_detail_id):
@@ -715,8 +727,13 @@ def test_bulk_create_deduplicates_users_and_sets_actor(role):
     )
 
     repository = Mock()
+    project = uuid4()
+    repository.get_project_ids_by_leader.return_value = [project]
     user_ids = [uuid4(), uuid4()]
-    commands = [CreateShiftReportCommand(user=user, date=1) for user in user_ids * 2]
+    commands = [
+        CreateShiftReportCommand(user=user, date=1, project=project)
+        for user in user_ids * 2
+    ]
     actor = ShiftReportActor(role=role, user_id=uuid4())
     result = CreateShiftReportsUseCase(repository).execute(commands, actor)
     actual = repository.create_shift_reports.call_args.args[0]
